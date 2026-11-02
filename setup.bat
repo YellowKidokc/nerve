@@ -65,7 +65,7 @@ echo  [4/4] Cloudflare Worker deploy (optional)
 echo.
 cd ..
 
-if not exist "worker\package.json" (
+if not exist "api\worker\package.json" (
     echo  No worker folder found, skipping.
     goto :launch
 )
@@ -75,7 +75,7 @@ set /p DEPLOY="> "
 if /i "%DEPLOY%"=="Y" (
     echo.
     echo  Installing worker dependencies...
-    cd worker
+    cd api\worker
     call npm install
     echo.
     echo  IMPORTANT: Before deploying you need to:
@@ -86,7 +86,7 @@ if /i "%DEPLOY%"=="Y" (
     echo.
     echo  Opening a shell in the worker folder for you...
     start cmd /k "cd /d %CD% && echo Ready to deploy. Run the commands above."
-    cd ..
+    cd ..\..
 ) else (
     echo  Skipped worker deploy.
 )
@@ -100,7 +100,7 @@ echo.
 echo  Config:  %APPDATA%\clipsync-agent\config.json
 echo  Binary:  %INSTALLDIR%\nerve.exe
 echo  HTML:    %INSTALLDIR%\html\
-echo  Worker:  worker\  (deploy with wrangler)
+echo  Worker:  api\worker\  (deploy with wrangler)
 echo.
 echo  Launch now? (Y/N)
 set /p LAUNCH="> "

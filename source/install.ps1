@@ -43,6 +43,13 @@ New-Item -ItemType Directory -Force -Path "$installDir\mission-control" | Out-Nu
 Copy-Item $source "$installDir\$exeName" -Force
 Copy-Item (Join-Path $PSScriptRoot "html\*") "$installDir\html\" -Force -Recurse
 Copy-Item (Join-Path $PSScriptRoot "mission-control\*") "$installDir\mission-control\" -Force -Recurse
+# Search panel backend: tpsearch.exe from the sibling Rust-Search- repo.
+$tpsearch = Join-Path $PSScriptRoot "..\..\Rust-Search-\target\release\tpsearch.exe"
+if (Test-Path $tpsearch) {
+    Copy-Item $tpsearch "$installDir\tpsearch.exe" -Force
+} else {
+    Write-Host "  tpsearch.exe not built (cargo build --release in Rust-Search-); search panel will use PATH" -ForegroundColor Yellow
+}
 $iconSource = Join-Path $PSScriptRoot "assets\nerve.ico"
 if (Test-Path $iconSource) {
     Copy-Item $iconSource "$installDir\nerve.ico" -Force

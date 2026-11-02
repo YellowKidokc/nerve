@@ -6,7 +6,7 @@
 //! original), redo with a note ("don't drop the location"), or remember that
 //! note as a standing rule that rides along on every later request.
 
-use crate::ai::{self, ChatMessage};
+use crate::api::ai::{self, ChatMessage};
 use crate::config::{AiProvider, AiWorkflow, Config, WriterConfig};
 use anyhow::{anyhow, Result};
 use serde::Serialize;

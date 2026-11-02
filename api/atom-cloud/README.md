@@ -26,7 +26,7 @@ The local bridge listens only at `127.0.0.1:7861`. The cloud credential is encry
 Start the bridge after a reboot:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\GitHub\nerve\atom-cloud\start-bridge.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\GitHub\nerve\api\atom-cloud\start-bridge.ps1
 ```
 
 In Atlas, choose **Cloudflare Workers** to send model calls through the queue. In Atom Builder, **Cloud jobs** can submit saved sources independently using the selected object type and prompt snapshot. Submitted pipeline jobs run both generation and audit remotely, even if the page closes. Results are retained in D1 and can be inspected and opened as new candidates. Single interactive two-pass runs still need the desktop client to submit the second pass; the first pass remains saved if it closes.

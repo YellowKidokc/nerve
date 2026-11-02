@@ -3,7 +3,8 @@
     windows_subsystem = "windows"
 )]
 
-mod ai;
+mod api;
+use api::{ai, sync_client};
 mod canon;
 mod clipboard;
 mod config;
@@ -17,7 +18,6 @@ mod pipeline;
 mod review;
 mod scripts;
 mod selection;
-mod sync_client;
 mod tray;
 mod tts;
 mod tts_engine;
@@ -120,6 +120,35 @@ fn ensure_mission_control_running() {
     }
 }
 
+/// Start `tpsearch serve` (the search panel's backend) on 7878 unless
+/// something already listens there. Looks next to nerve.exe, then on PATH.
+fn ensure_tpsearch_running() {
+    use std::net::{SocketAddr, TcpStream};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::time::Duration;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let address: SocketAddr = "127.0.0.1:7878".parse().expect("static socket address");
+    if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+        info!("tpsearch already listening on 127.0.0.1:7878");
+        return;
+    }
+    let local = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("tpsearch.exe")))
+        .filter(|path| path.exists());
+    let exe = local.unwrap_or_else(|| "tpsearch.exe".into());
+    match Command::new(&exe)
+        .args(["serve", "--port", "7878"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+    {
+        Ok(_) => info!("tpsearch serve started ({})", exe.display()),
+        Err(e) => error!("Could not start tpsearch ({}): {}", exe.display(), e),
+    }
+}
+
 fn main() -> Result<()> {
     // Initialize logging
     tracing_subscriber::fmt()
@@ -173,6 +202,7 @@ fn main() -> Result<()> {
     let cfg = config::Config::load()?;
     let cfg = Arc::new(Mutex::new(cfg));
     ensure_mission_control_running();
+    ensure_tpsearch_running();
     {
         let cfg_lock = cfg.lock().unwrap();
         clipboard::refresh_slots_from_config(&cfg_lock);
@@ -394,6 +424,9 @@ fn main() -> Result<()> {
                             }
                             "toggle_research" => {
                                 let _ = proxy.send_event(AppEvent::TogglePanel("research".into()));
+                            }
+                            "toggle_search" => {
+                                let _ = proxy.send_event(AppEvent::TogglePanel("search".into()));
                             }
                             "toggle_corpus" => {
                                 let _ = proxy.send_event(AppEvent::TogglePanel("corpus".into()));
