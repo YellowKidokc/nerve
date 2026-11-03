@@ -141,10 +141,23 @@ fn ensure_tpsearch_running() {
     let exe = local.unwrap_or_else(|| "tpsearch.exe".into());
     match Command::new(&exe)
         .args(["serve", "--port", "7878"])
+        // No console under CREATE_NO_WINDOW: tpsearch's startup println would fail.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
     {
-        Ok(_) => info!("tpsearch serve started ({})", exe.display()),
+        Ok(_) => {
+            info!("tpsearch serve started ({})", exe.display());
+            // Give it a moment so a panel opened right now finds it listening.
+            for _ in 0..20 {
+                if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         Err(e) => error!("Could not start tpsearch ({}): {}", exe.display(), e),
     }
 }
@@ -382,6 +395,9 @@ fn main() -> Result<()> {
                 }
 
                 AppEvent::TogglePanel(name) => {
+                    if name == "search" {
+                        ensure_tpsearch_running();
+                    }
                     panel_mgr.toggle(&name, event_loop, &cfg);
                 }
 
