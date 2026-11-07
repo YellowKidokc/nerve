@@ -195,7 +195,8 @@ impl Disp {
     }
 
     fn put(&self, name: &str, value: VARIANT) -> Result<(), String> {
-        self.invoke(name, DISPATCH_PROPERTYPUT.0, &[value]).map(|_| ())
+        self.invoke(name, DISPATCH_PROPERTYPUT.0, &[value])
+            .map(|_| ())
     }
 
     /// Assign an object-valued property (VB's `Set x.P = obj`).
@@ -503,12 +504,18 @@ fn enumerate_tokens(voice: &Disp) -> Vec<VoiceToken> {
         let Ok(item) = tokens.call("Item", &[variant_i32(i)]) else {
             continue;
         };
-        let Some(token) = as_disp(&item) else { continue };
+        let Some(token) = as_disp(&item) else {
+            continue;
+        };
         let token_disp = Disp(token.clone());
         let desc = token_disp
             .call("GetDescription", &[])
             .ok()
-            .map(|v| BSTR::try_from(&v).map(|b| b.to_string()).unwrap_or_default())
+            .map(|v| {
+                BSTR::try_from(&v)
+                    .map(|b| b.to_string())
+                    .unwrap_or_default()
+            })
             .unwrap_or_default();
         let id = token_disp
             .get("Id")

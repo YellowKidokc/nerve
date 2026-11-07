@@ -56,19 +56,28 @@ pub fn list(cfg: &PipelineConfig) -> serde_json::Value {
 }
 
 fn list_root(cfg: &PipelineConfig, root: &str) -> Result<serde_json::Value> {
-    let script = Path::new(root).join("_system").join("engine").join("console.py");
+    let script = Path::new(root)
+        .join("_system")
+        .join("engine")
+        .join("console.py");
     if !script.is_file() {
         bail!("no console.py at {}", script.display());
     }
     let mut cmd = Command::new(&cfg.python_exe);
-    cmd.arg(&script).arg("list").current_dir(root).env("PYTHONIOENCODING", "utf-8");
+    cmd.arg(&script)
+        .arg("list")
+        .current_dir(root)
+        .env("PYTHONIOENCODING", "utf-8");
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd
         .output()
         .with_context(|| format!("starting {}", cfg.python_exe))?;
     if !out.status.success() {
-        bail!("console.py failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "console.py failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     serde_json::from_slice(&out.stdout).context("console.py printed something that is not JSON")
 }
@@ -93,10 +102,21 @@ pub fn start(cfg: &PipelineConfig, button: &str, run_id: &str, emit: Emit) -> Re
         bail!("The Station Console is turned off in settings.");
     }
     let (bat, _) = inside_roots(cfg, button)?;
-    if bat.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("bat")) != Some(true) {
-        bail!("only a station's .bat buttons can be run: {}", bat.display());
+    if bat
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("bat"))
+        != Some(true)
+    {
+        bail!(
+            "only a station's .bat buttons can be run: {}",
+            bat.display()
+        );
     }
-    let front = bat.parent().ok_or_else(|| anyhow!("button has no folder"))?.to_path_buf();
+    let front = bat
+        .parent()
+        .ok_or_else(|| anyhow!("button has no folder"))?
+        .to_path_buf();
     if runs().lock().unwrap().contains_key(run_id) {
         bail!("run {} is already going", run_id);
     }
@@ -112,13 +132,21 @@ pub fn start(cfg: &PipelineConfig, button: &str, run_id: &str, emit: Emit) -> Re
         .stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let mut child = cmd.spawn().with_context(|| format!("starting {}", bat.display()))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("starting {}", bat.display()))?;
     info!("pipeline: run {} started {}", run_id, bat.display());
 
     let output = Arc::new(Mutex::new(String::new()));
     for stream in [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
     ]
     .into_iter()
     .flatten()
@@ -127,10 +155,14 @@ pub fn start(cfg: &PipelineConfig, button: &str, run_id: &str, emit: Emit) -> Re
         std::thread::spawn(move || pump(stream, sink));
     }
     let stdin = child.stdin.take();
-    runs()
-        .lock()
-        .unwrap()
-        .insert(run_id.to_string(), Running { child, stdin, output });
+    runs().lock().unwrap().insert(
+        run_id.to_string(),
+        Running {
+            child,
+            stdin,
+            output,
+        },
+    );
 
     let id = run_id.to_string();
     std::thread::spawn(move || watch(id, emit));
@@ -150,14 +182,16 @@ fn pump(mut stream: Box<dyn Read + Send>, sink: Arc<Mutex<String>>) {
         let valid = match std::str::from_utf8(&carry) {
             Ok(_) => carry.len(),
             Err(e) if e.error_len().is_none() => e.valid_up_to(), // a character split across reads
-            Err(_) => carry.len(),                                  // not UTF-8 (console code page): take it lossily
+            Err(_) => carry.len(), // not UTF-8 (console code page): take it lossily
         };
         let text = String::from_utf8_lossy(&carry[..valid]).into_owned();
         carry.drain(..valid);
         sink.lock().unwrap().push_str(&text);
     }
     if !carry.is_empty() {
-        sink.lock().unwrap().push_str(&String::from_utf8_lossy(&carry));
+        sink.lock()
+            .unwrap()
+            .push_str(&String::from_utf8_lossy(&carry));
     }
 }
 
@@ -167,7 +201,9 @@ fn watch(run_id: String, emit: Emit) {
         std::thread::sleep(Duration::from_millis(150));
         let (text, status) = {
             let mut map = runs().lock().unwrap();
-            let Some(run) = map.get_mut(&run_id) else { return };
+            let Some(run) = map.get_mut(&run_id) else {
+                return;
+            };
             let text = std::mem::take(&mut *run.output.lock().unwrap());
             (text, run.child.try_wait().ok().flatten())
         };
@@ -197,8 +233,13 @@ fn watch(run_id: String, emit: Emit) {
 /// Answer the question a running button is asking (one line, Enter included).
 pub fn answer(run_id: &str, text: &str) -> Result<()> {
     let mut map = runs().lock().unwrap();
-    let run = map.get_mut(run_id).ok_or_else(|| anyhow!("run {} is not going", run_id))?;
-    let stdin = run.stdin.as_mut().ok_or_else(|| anyhow!("run {} takes no input", run_id))?;
+    let run = map
+        .get_mut(run_id)
+        .ok_or_else(|| anyhow!("run {} is not going", run_id))?;
+    let stdin = run
+        .stdin
+        .as_mut()
+        .ok_or_else(|| anyhow!("run {} takes no input", run_id))?;
     stdin.write_all(format!("{}\r\n", text).as_bytes())?;
     stdin.flush()?;
     Ok(())
@@ -218,7 +259,11 @@ pub fn stop(run_id: &str) -> Result<()> {
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd.output()?;
     if !out.status.success() {
-        warn!("pipeline: taskkill {} said {}", pid, String::from_utf8_lossy(&out.stderr).trim());
+        warn!(
+            "pipeline: taskkill {} said {}",
+            pid,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -272,18 +317,28 @@ pub fn ledger_append(cfg: &PipelineConfig, root: &str, entry: &serde_json::Value
     let (root, _) = inside_roots(cfg, root)?;
     let path = ledger_path(&root);
     std::fs::create_dir_all(path.parent().unwrap())?;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
     writeln!(f, "{}", serde_json::to_string(entry)?)?;
     Ok(())
 }
 
 /// The last `limit` ledger lines of a root, oldest first.
-pub fn ledger_read(cfg: &PipelineConfig, root: &str, limit: usize) -> Result<Vec<serde_json::Value>> {
+pub fn ledger_read(
+    cfg: &PipelineConfig,
+    root: &str,
+    limit: usize,
+) -> Result<Vec<serde_json::Value>> {
     let (root, _) = inside_roots(cfg, root)?;
     let raw = std::fs::read_to_string(ledger_path(&root)).unwrap_or_default();
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
     let start = lines.len().saturating_sub(limit);
-    Ok(lines[start..].iter().filter_map(|l| serde_json::from_str(l).ok()).collect())
+    Ok(lines[start..]
+        .iter()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect())
 }
 
 #[cfg(test)]
@@ -323,16 +378,31 @@ mod tests {
             }
             false
         };
-        assert!(wait_for("How many?"), "question never shown: {:?}", seen.lock().unwrap());
+        assert!(
+            wait_for("How many?"),
+            "question never shown: {:?}",
+            seen.lock().unwrap()
+        );
         answer("T1", "7").unwrap();
-        assert!(wait_for("got [7]"), "answer not passed: {:?}", seen.lock().unwrap());
-        assert!(wait_for("stationExit(\"T1\", 3)"), "exit not reported: {:?}", seen.lock().unwrap());
+        assert!(
+            wait_for("got [7]"),
+            "answer not passed: {:?}",
+            seen.lock().unwrap()
+        );
+        assert!(
+            wait_for("stationExit(\"T1\", 3)"),
+            "exit not reported: {:?}",
+            seen.lock().unwrap()
+        );
 
         // Outside the roots, and non-.bat files, are refused.
         assert!(start(&cfg, r"C:\Windows\System32\cmd.exe", "T2", Arc::new(|_| {})).is_err());
         std::fs::write(front.join("FOCUS.md"), "# old").unwrap();
         save_focus(&cfg, &front.join("FOCUS.md").to_string_lossy(), "# new").unwrap();
-        assert_eq!(read_text(&cfg, &front.join("FOCUS.md").to_string_lossy()).unwrap(), "# new");
+        assert_eq!(
+            read_text(&cfg, &front.join("FOCUS.md").to_string_lossy()).unwrap(),
+            "# new"
+        );
         assert!(save_focus(&cfg, &bat.to_string_lossy(), "x").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }

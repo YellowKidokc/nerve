@@ -124,10 +124,7 @@ pub struct CandidateOutcome {
 /// When the service is off or unreachable the capture is *not* lost: it is
 /// appended to a local spool file and reported as `pending_local`, so the
 /// user can see exactly what happened and recover it.
-pub async fn submit_candidate(
-    cfg: &CanonConfig,
-    request: &CandidateRequest,
-) -> CandidateOutcome {
+pub async fn submit_candidate(cfg: &CanonConfig, request: &CandidateRequest) -> CandidateOutcome {
     if !cfg.enabled {
         let detail = spool(request)
             .map(|p| {
@@ -354,7 +351,10 @@ mod tests {
         // engine silently ignores unknown top-level keys.
         assert_eq!(wire["atom"]["node_type"], "claim");
         assert_eq!(wire["atom"]["text"], "Entropy is the arrow of time");
-        assert_eq!(wire["atom"]["capsule"]["plain_statement"], "time has a direction");
+        assert_eq!(
+            wire["atom"]["capsule"]["plain_statement"],
+            "time has a direction"
+        );
         assert_eq!(wire["atom"]["capture"]["source_window"], "Obsidian");
         assert_eq!(wire["atom"]["capture"]["capture_hash"], "fnv1a64:dead");
     }
@@ -416,12 +416,17 @@ mod tests {
         keys.sort();
         assert_eq!(
             keys,
-            ["capture_hash", "captured_at", "client", "kinds", "source_window"],
+            [
+                "capture_hash",
+                "captured_at",
+                "client",
+                "kinds",
+                "source_window"
+            ],
             "the atom's capture block changed shape"
         );
 
         // The address depends on the text alone, whatever the classifier said.
         assert_eq!(wire["atom"]["capture"]["capture_hash"], "fnv1a64:dead");
     }
-
 }

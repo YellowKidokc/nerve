@@ -111,6 +111,11 @@ fn store(capture: Capture) {
 /// and the host app had nothing selected, we would otherwise capture whatever
 /// the user copied earlier and treat stale text as a fresh selection.
 pub fn capture(cfg: &Config) -> Option<Capture> {
+    // Ctrl+C in a console is SIGINT: it kills the running program instead of copying.
+    if foreground_is_terminal() {
+        info!("selection: foreground is a terminal; skipping Ctrl+C capture");
+        return None;
+    }
     let delay = Duration::from_millis(cfg.selection.capture_delay_ms.max(40));
     let preserve = cfg.selection.preserve_clipboard;
 
@@ -339,7 +344,9 @@ fn is_email(t: &str) -> bool {
     }
     match t.split_once('@') {
         Some((user, domain)) => {
-            !user.is_empty() && domain.contains('.') && !domain.starts_with('.')
+            !user.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
                 && !domain.ends_with('.')
         }
         None => false,
@@ -352,14 +359,15 @@ fn is_path(t: &str) -> bool {
         return false;
     }
     // Windows drive path or UNC share.
-    let drive = t.len() > 3
-        && t.as_bytes()[0].is_ascii_alphabetic()
-        && &t[1..3] == ":\\";
+    let drive = t.len() > 3 && t.as_bytes()[0].is_ascii_alphabetic() && &t[1..3] == ":\\";
     drive || t.starts_with("\\\\")
 }
 
 fn is_number(t: &str) -> bool {
-    let cleaned: String = t.chars().filter(|c| !matches!(c, ',' | ' ' | '_')).collect();
+    let cleaned: String = t
+        .chars()
+        .filter(|c| !matches!(c, ',' | ' ' | '_'))
+        .collect();
     let cleaned = cleaned
         .trim_start_matches(['$', '£', '€', '+', '-'])
         .trim_end_matches('%');
@@ -395,7 +403,9 @@ fn is_math(t: &str) -> bool {
 }
 
 fn is_code(t: &str) -> bool {
-    let markers = ["{", "}", "();", "=>", "->", "def ", "fn ", "class ", "import ", "const "];
+    let markers = [
+        "{", "}", "();", "=>", "->", "def ", "fn ", "class ", "import ", "const ",
+    ];
     let hits = markers.iter().filter(|m| t.contains(**m)).count();
     hits >= 2
 }
@@ -435,10 +445,16 @@ fn is_lean(t: &str) -> bool {
     }
 
     // No declaration keyword, but several structural signals together.
-    let structural = [has_assign, has_tactic, t.contains("⊢"), t.contains("∀"), t.contains("→")]
-        .iter()
-        .filter(|b| **b)
-        .count();
+    let structural = [
+        has_assign,
+        has_tactic,
+        t.contains("⊢"),
+        t.contains("∀"),
+        t.contains("→"),
+    ]
+    .iter()
+    .filter(|b| **b)
+    .count();
     structural >= 2 && has_assign
 }
 
@@ -448,7 +464,14 @@ fn is_lean(t: &str) -> bool {
 /// prose mentions these words mid-sentence, Lean declares them at column zero.
 fn has_lean_declaration(t: &str) -> bool {
     const DECLS: [&str; 8] = [
-        "theorem", "lemma", "def", "structure", "inductive", "instance", "example", "abbrev",
+        "theorem",
+        "lemma",
+        "def",
+        "structure",
+        "inductive",
+        "instance",
+        "example",
+        "abbrev",
     ];
     t.lines().any(|line| {
         let line = line.trim_start();
@@ -471,7 +494,10 @@ fn is_citation(t: &str) -> bool {
     let lower = t.to_lowercase();
 
     // DOIs are unambiguous.
-    if lower.contains("doi:") || lower.contains("doi.org/") || lower.contains("10.") && lower.contains("/") && lower.starts_with("10.") {
+    if lower.contains("doi:")
+        || lower.contains("doi.org/")
+        || lower.contains("10.") && lower.contains("/") && lower.starts_with("10.")
+    {
         return true;
     }
     // BibTeX entries.
@@ -491,7 +517,9 @@ fn is_citation(t: &str) -> bool {
     // "[12] Author, Title, Journal" — a bracketed number *leading* the string,
     // followed by real content.
     let numbered = t.starts_with('[')
-        && t.find(']').map(|i| t[1..i].chars().all(|c| c.is_ascii_digit()) && i > 1).unwrap_or(false)
+        && t.find(']')
+            .map(|i| t[1..i].chars().all(|c| c.is_ascii_digit()) && i > 1)
+            .unwrap_or(false)
         && t.len() > 12;
     if numbered {
         return true;
@@ -506,7 +534,9 @@ fn is_citation(t: &str) -> bool {
     let has_name = t
         .split(|c: char| !c.is_alphabetic())
         .any(|w| w.len() > 2 && w.chars().next().map(|c| c.is_uppercase()).unwrap_or(false));
-    let citation_punct = lower.contains("et al") || lower.contains("pp.") || lower.contains("vol.")
+    let citation_punct = lower.contains("et al")
+        || lower.contains("pp.")
+        || lower.contains("vol.")
         || (t.contains('(') && t.contains(')'))
         || t.matches(',').count() >= 2;
 
@@ -521,8 +551,18 @@ fn is_claimish(t: &str) -> bool {
     }
     let lower = t.to_lowercase();
     let copulas = [
-        " is ", " are ", " was ", " were ", " must ", " cannot ", " implies ",
-        " therefore ", " because ", " entails ", " requires ", " means that ",
+        " is ",
+        " are ",
+        " was ",
+        " were ",
+        " must ",
+        " cannot ",
+        " implies ",
+        " therefore ",
+        " because ",
+        " entails ",
+        " requires ",
+        " means that ",
     ];
     copulas.iter().any(|c| lower.contains(c))
 }
@@ -649,6 +689,53 @@ fn foreground_window_title() -> String {
             return String::new();
         }
         String::from_utf16_lossy(&buf[..len as usize])
+    }
+}
+
+/// True when the foreground window is a console or terminal emulator, where a
+/// synthetic Ctrl+C interrupts (and usually exits) whatever is running.
+pub fn foreground_is_terminal() -> bool {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId};
+
+    const CLASSES: &[&str] = &["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "mintty"];
+    const EXES: &[&str] = &[
+        "windowsterminal.exe", "wt.exe", "conhost.exe", "openconsole.exe", "cmd.exe", "powershell.exe",
+        "pwsh.exe", "wezterm-gui.exe", "alacritty.exe", "mintty.exe", "tabby.exe", "hyper.exe", "warp.exe",
+    ];
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 256];
+        let len = GetClassNameW(hwnd, &mut buf);
+        if len > 0 {
+            let class = String::from_utf16_lossy(&buf[..len as usize]);
+            if CLASSES.iter().any(|c| class.eq_ignore_ascii_case(c)) {
+                return true;
+            }
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut path = [0u16; 1024];
+        let mut size = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut size).is_ok();
+        let _ = CloseHandle(process);
+        if !ok {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&path[..size as usize]).to_ascii_lowercase();
+        let exe = path.rsplit(['\\', '/']).next().unwrap_or("");
+        EXES.contains(&exe)
     }
 }
 
@@ -828,9 +915,20 @@ mod tests {
 
     #[test]
     fn confidence_is_bounded_and_ranks_syntax_above_heuristics() {
-        for text in ["", "hello there", LEAN, "https://example.com/x", "John 3:16"] {
+        for text in [
+            "",
+            "hello there",
+            LEAN,
+            "https://example.com/x",
+            "John 3:16",
+        ] {
             let c = recognize_full(text).confidence;
-            assert!((0.0..=1.0).contains(&c), "out of range for {:?}: {}", text, c);
+            assert!(
+                (0.0..=1.0).contains(&c),
+                "out of range for {:?}: {}",
+                text,
+                c
+            );
         }
         // "reads like an assertion" is a weaker signal than URL syntax, and an
         // unrecognized selection is weaker still.
@@ -881,5 +979,4 @@ mod tests {
         let _ = recognize_full(text);
         assert_eq!(content_hash(text), before);
     }
-
 }

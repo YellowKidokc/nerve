@@ -18,6 +18,7 @@ $ErrorActionPreference = "Stop"
 $installDir = "$env:LOCALAPPDATA\ClipSync"
 $startMenu  = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
 $startupDir = "$startMenu\Startup"
+$desktopDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
 $exeName    = "nerve.exe"
 # Resolved against the script's own folder rather than the caller's working
 # directory, so the install works no matter where it is invoked from.
@@ -36,6 +37,19 @@ if ($running) {
     Write-Host "  Stopping running instance..." -ForegroundColor Gray
     $running | Stop-Process -Force
     Start-Sleep -Seconds 1
+}
+
+# Nerve starts its bundled search backend as a child process. The backend can
+# outlive the UI process, leaving tpsearch.exe locked during an update. Stop
+# only the copy from this install directory; never touch another tpsearch.
+$installedTpsearch = Join-Path $installDir "tpsearch.exe"
+$searchProcesses = Get-Process tpsearch -ErrorAction SilentlyContinue | Where-Object {
+    try { $_.Path -eq $installedTpsearch } catch { $false }
+}
+if ($searchProcesses) {
+    Write-Host "  Stopping installed search backend..." -ForegroundColor Gray
+    $searchProcesses | Stop-Process -Force
+    Start-Sleep -Milliseconds 500
 }
 
 New-Item -ItemType Directory -Force -Path "$installDir\html" | Out-Null
@@ -83,7 +97,11 @@ function New-NerveShortcut {
 New-NerveShortcut "$startMenu\Nerve.lnk" "Start Menu entry"
 
 if (-not $NoDesktop) {
-    New-NerveShortcut "$env:USERPROFILE\Desktop\Nerve.lnk" "Desktop shortcut"
+    if ($desktopDir -and (Test-Path -LiteralPath $desktopDir)) {
+        New-NerveShortcut (Join-Path $desktopDir "Nerve.lnk") "Desktop shortcut"
+    } else {
+        Write-Host "  Windows Desktop folder is unavailable; skipped Desktop shortcut" -ForegroundColor Yellow
+    }
 }
 
 if (-not $NoStartup) {

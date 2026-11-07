@@ -104,7 +104,9 @@ pub fn create_tray(proxy: &EventLoopProxy<AppEvent>) -> Result<TrayIcon> {
                     }
                 });
             } else if event.id == tts_stop_id {
-                std::thread::spawn(|| { crate::tts::stop(); });
+                std::thread::spawn(|| {
+                    crate::tts::stop();
+                });
             } else if event.id == tts_panel_id {
                 let _ = proxy_clone.send_event(AppEvent::TogglePanel("tts".into()));
             } else if event.id == workbench_id {

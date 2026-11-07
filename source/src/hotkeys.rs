@@ -2,11 +2,28 @@ use crate::config::Config;
 use anyhow::{anyhow, Result};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::GlobalHotKeyManager;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use tracing::{error, info, warn};
+
+static REGISTRATION_REPORT: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn report() -> &'static Mutex<HashMap<String, String>> {
+    REGISTRATION_REPORT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn registration_status(keys: &str) -> String {
+    report()
+        .lock()
+        .ok()
+        .and_then(|statuses| statuses.get(keys).cloned())
+        .unwrap_or_else(|| "Unknown".into())
+}
 
 /// Register all hotkeys from config. Must be called from the main thread.
 /// Returns the manager (caller must keep it alive).
-pub fn register_all(cfg: &Config) -> Result<GlobalHotKeyManager> {
+#[allow(dead_code)]
+fn register_all_legacy(cfg: &Config) -> Result<GlobalHotKeyManager> {
     let manager = GlobalHotKeyManager::new()
         .map_err(|e| anyhow!("Failed to create hotkey manager: {}", e))?;
 
@@ -17,6 +34,42 @@ pub fn register_all(cfg: &Config) -> Result<GlobalHotKeyManager> {
                 Err(e) => warn!("Hotkey {} register: {}", binding.keys, e),
             },
             Err(e) => error!("Invalid hotkey '{}': {}", binding.keys, e),
+        }
+    }
+
+    Ok(manager)
+}
+
+pub fn register_all(cfg: &Config) -> Result<GlobalHotKeyManager> {
+    let manager = GlobalHotKeyManager::new()
+        .map_err(|e| anyhow!("Failed to create hotkey manager: {}", e))?;
+
+    if let Ok(mut statuses) = report().lock() {
+        statuses.clear();
+    }
+
+    for binding in &cfg.hotkeys {
+        match parse_hotkey(&binding.keys) {
+            Ok(hotkey) => match manager.register(hotkey) {
+                Ok(()) => {
+                    info!("Hotkey: {} -> {}", binding.keys, binding.action);
+                    if let Ok(mut statuses) = report().lock() {
+                        statuses.insert(binding.keys.clone(), "Active".into());
+                    }
+                }
+                Err(e) => {
+                    warn!("Hotkey {} register: {}", binding.keys, e);
+                    if let Ok(mut statuses) = report().lock() {
+                        statuses.insert(binding.keys.clone(), format!("Conflict: {}", e));
+                    }
+                }
+            },
+            Err(e) => {
+                error!("Invalid hotkey '{}': {}", binding.keys, e);
+                if let Ok(mut statuses) = report().lock() {
+                    statuses.insert(binding.keys.clone(), format!("Invalid: {}", e));
+                }
+            }
         }
     }
 

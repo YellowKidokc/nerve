@@ -1,10 +1,10 @@
-use tracing::{info, warn, error};
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use std::path::PathBuf;
+use tracing::{error, info, warn};
 
 use crate::tts_engine;
 
@@ -16,12 +16,10 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// Registry path for legacy SAPI voice tokens
-const SAPI_VOICES_PATH: &str =
-    "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices";
+const SAPI_VOICES_PATH: &str = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech\\Voices";
 
 /// Registry path for OneCore/Neural voice tokens
-const ONECORE_VOICES_PATH: &str =
-    "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices";
+const ONECORE_VOICES_PATH: &str = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Speech_OneCore\\Voices";
 
 /// Subprocess timeout for edge_tts --list-voices (Change 5)
 const EDGE_TTS_TIMEOUT_SECS: u64 = 8;
@@ -54,10 +52,10 @@ pub struct VoiceInfo {
 
 /// TTS settings (loaded from config, changeable at runtime)
 pub struct TtsSettings {
-    pub voice: String,      // voice name for matching against enumerated list
-    pub speed: i32,         // SAPI rate: -10 to 10 (0=normal, 2=slightly fast, 5=fast)
-    pub engine: String,     // "edge" or "sapi"
-    pub volume: u32,        // 0-100
+    pub voice: String,  // voice name for matching against enumerated list
+    pub speed: i32,     // SAPI rate: -10 to 10 (0=normal, 2=slightly fast, 5=fast)
+    pub engine: String, // "edge" or "sapi"
+    pub volume: u32,    // 0-100
 }
 
 static TTS_SETTINGS: OnceLock<Mutex<TtsSettings>> = OnceLock::new();
@@ -105,7 +103,10 @@ pub fn configure(voice: &str, speed: i32, engine: &str, volume: u32) {
     tts_engine::send(tts_engine::Cmd::SetRate(speed));
     tts_engine::send(tts_engine::Cmd::SetVolume(volume as i32));
 
-    info!("TTS configured: voice={}, speed={}, engine={}, vol={}", voice, speed, engine, volume);
+    info!(
+        "TTS configured: voice={}, speed={}, engine={}, vol={}",
+        voice, speed, engine, volume
+    );
 }
 
 // ── Dual-hive SAPI voice enumeration (Change 1) ────────────────────────────
@@ -119,7 +120,7 @@ fn enumerate_from_path(path: &str, hive: &str) -> Result<Vec<VoiceInfo>, String>
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::S_FALSE;
     use windows::Win32::Media::Speech::{
-        SpObjectTokenCategory, ISpObjectTokenCategory, ISpObjectToken,
+        ISpObjectToken, ISpObjectTokenCategory, SpObjectTokenCategory,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
@@ -133,9 +134,7 @@ fn enumerate_from_path(path: &str, hive: &str) -> Result<Vec<VoiceInfo>, String>
             CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL)
                 .map_err(|e| format!("CoCreateInstance(SpObjectTokenCategory): {e}"))?;
 
-        let wide_path: Vec<u16> = path.encode_utf16()
-            .chain(std::iter::once(0u16))
-            .collect();
+        let wide_path: Vec<u16> = path.encode_utf16().chain(std::iter::once(0u16)).collect();
 
         // SetId accepts an arbitrary registry path string, not just SPCAT_
         // constants. This is the key to enumerating the OneCore hive.
@@ -151,11 +150,7 @@ fn enumerate_from_path(path: &str, hive: &str) -> Result<Vec<VoiceInfo>, String>
         loop {
             let mut token: Option<ISpObjectToken> = None;
             let mut fetched: u32 = 0;
-            let hr = enum_tokens.Next(
-                1,
-                &mut token as *mut _ as _,
-                Some(&mut fetched as *mut u32),
-            );
+            let hr = enum_tokens.Next(1, &mut token as *mut _ as _, Some(&mut fetched as *mut u32));
 
             match hr {
                 Ok(_) => {}
@@ -171,10 +166,8 @@ fn enumerate_from_path(path: &str, hive: &str) -> Result<Vec<VoiceInfo>, String>
             }
 
             if let Some(tok) = token {
-                let id_ptr = tok.GetId()
-                    .map_err(|e| format!("GetId: {e}"))?;
-                let id = id_ptr.to_string()
-                    .unwrap_or_default();
+                let id_ptr = tok.GetId().map_err(|e| format!("GetId: {e}"))?;
+                let id = id_ptr.to_string().unwrap_or_default();
 
                 // Read Name and Language from the Attributes subkey
                 let (name, lang) = match tok.OpenKey(windows::core::w!("Attributes")) {
@@ -259,9 +252,15 @@ $result -join "`n"
                 "onecore"
             } else {
                 "sapi"
-            }.to_string();
+            }
+            .to_string();
 
-            VoiceInfo { id, name, lang: "en-US".into(), hive }
+            VoiceInfo {
+                id,
+                name,
+                lang: "en-US".into(),
+                hive,
+            }
         })
         .collect();
 
@@ -293,8 +292,7 @@ pub fn check_edge_tts_available() -> Result<(), String> {
 
     if !py.status.success() {
         return Err(
-            "Python launcher 'py' is present but not functional. Reinstall Python."
-                .to_string(),
+            "Python launcher 'py' is present but not functional. Reinstall Python.".to_string(),
         );
     }
 
@@ -347,10 +345,7 @@ pub fn get_edge_voices() -> Result<Vec<VoiceInfo>, String> {
 /// Uses a poll loop with `try_wait` instead of an external dependency.
 /// Returns the output if the process finishes within the deadline, or kills
 /// the process and returns an error on timeout.
-fn run_with_timeout(
-    cmd: &mut Command,
-    timeout: Duration,
-) -> Result<std::process::Output, String> {
+fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<std::process::Output, String> {
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Subprocess spawn failed: {e}"))?;
@@ -429,7 +424,11 @@ fn save_voice_cache(voices: &[VoiceInfo]) {
             if let Err(e) = std::fs::write(&path, json) {
                 warn!("Failed to write voice cache: {e}");
             } else {
-                info!("Voice cache saved: {} voices to {}", voices.len(), path.display());
+                info!(
+                    "Voice cache saved: {} voices to {}",
+                    voices.len(),
+                    path.display()
+                );
             }
         }
         Err(e) => warn!("Failed to serialize voice cache: {e}"),
@@ -443,7 +442,11 @@ fn load_voice_cache() -> Option<Vec<VoiceInfo>> {
     if voices.is_empty() {
         None
     } else {
-        info!("Loaded {} voices from cache ({})", voices.len(), path.display());
+        info!(
+            "Loaded {} voices from cache ({})",
+            voices.len(),
+            path.display()
+        );
         Some(voices)
     }
 }
@@ -530,6 +533,9 @@ pub fn get_voices() -> VoiceListResult {
 /// no selection would re-read whatever was copied earlier.
 fn capture_selection() -> Option<String> {
     const SENTINEL: &str = "\u{0}nerve-tts-probe\u{0}";
+    if crate::selection::foreground_is_terminal() {
+        return None;
+    }
 
     let previous = get_clipboard_text().unwrap_or_default();
     let _ = set_clipboard_text(SENTINEL);
@@ -645,7 +651,11 @@ fn map_to_edge_voice(name: &str) -> String {
 fn speak_edge_tts(text: &str, voice: &str, speed: i32) {
     let escaped = text.replace('"', r#"\""#).replace('\n', " ");
     let rate_pct = speed * 10;
-    let rate_str = if rate_pct >= 0 { format!("+{}%", rate_pct) } else { format!("{}%", rate_pct) };
+    let rate_str = if rate_pct >= 0 {
+        format!("+{}%", rate_pct)
+    } else {
+        format!("{}%", rate_pct)
+    };
     let voice = if voice.is_empty() || voice == "default" {
         "en-US-BrianMultilingualNeural".to_string()
     } else {
@@ -699,11 +709,7 @@ pub fn save_audio(text: &str, output_path: &str) -> Result<(), String> {
 /// List available voice names (backward-compatible wrapper around get_voices).
 #[allow(dead_code)]
 pub fn list_voices() -> Vec<String> {
-    get_voices()
-        .voices
-        .into_iter()
-        .map(|v| v.name)
-        .collect()
+    get_voices().voices.into_iter().map(|v| v.name).collect()
 }
 
 fn set_clipboard_text(text: &str) -> anyhow::Result<()> {
@@ -730,25 +736,49 @@ fn send_ctrl_c() {
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: KEYBD_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT {
+                    wVk: VK_CONTROL,
+                    wScan: 0,
+                    dwFlags: KEYBD_EVENT_FLAGS(0),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         },
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VK_C, wScan: 0, dwFlags: KEYBD_EVENT_FLAGS(0), time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT {
+                    wVk: VK_C,
+                    wScan: 0,
+                    dwFlags: KEYBD_EVENT_FLAGS(0),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         },
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VK_C, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT {
+                    wVk: VK_C,
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         },
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VK_CONTROL, wScan: 0, dwFlags: KEYEVENTF_KEYUP, time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT {
+                    wVk: VK_CONTROL,
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
             },
         },
     ];
@@ -760,7 +790,7 @@ fn send_ctrl_c() {
 
 fn get_clipboard_text() -> anyhow::Result<String> {
     use clipboard_win::{formats, get_clipboard};
-    let text: String = get_clipboard(formats::Unicode)
-        .map_err(|e| anyhow::anyhow!("clipboard: {:?}", e))?;
+    let text: String =
+        get_clipboard(formats::Unicode).map_err(|e| anyhow::anyhow!("clipboard: {:?}", e))?;
     Ok(text)
 }

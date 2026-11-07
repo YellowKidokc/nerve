@@ -49,9 +49,8 @@ pub fn pin_external_window(delay_ms: u64) -> Option<String> {
     {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowTextW, SetWindowPos,
-            HWND_TOPMOST, HWND_NOTOPMOST, SWP_NOMOVE, SWP_NOSIZE,
-            GetWindowLongW, GWL_EXSTYLE, WS_EX_TOPMOST,
+            GetForegroundWindow, GetWindowLongW, GetWindowTextW, SetWindowPos, GWL_EXSTYLE,
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
         };
 
         // Wait for user to click on the target window
@@ -74,21 +73,11 @@ pub fn pin_external_window(delay_ms: u64) -> Option<String> {
 
             if is_topmost {
                 // Unpin it
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_NOTOPMOST,
-                    0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE,
-                );
+                let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 Some(format!("UNPINNED: {}", title))
             } else {
                 // Pin it
-                let _ = SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
-                    0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE,
-                );
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 Some(format!("PINNED: {}", title))
             }
         }

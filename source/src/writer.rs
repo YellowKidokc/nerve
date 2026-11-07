@@ -47,7 +47,7 @@ pub fn snapshot() -> State {
 pub fn capture(cfg: &Config) -> bool {
     let hwnd = foreground_hwnd();
     let mut captured = crate::selection::capture(cfg);
-    if captured.is_none() && cfg.writer.select_all_when_empty {
+    if captured.is_none() && cfg.writer.select_all_when_empty && !crate::selection::foreground_is_terminal() {
         send_ctrl_a();
         std::thread::sleep(Duration::from_millis(60));
         captured = crate::selection::capture(cfg);
@@ -91,17 +91,39 @@ pub async fn run(cfg: &Config) {
         (s.seq, s.original.clone(), s.result.clone(), s.notes.clone())
     };
 
-    let outcome = match pick_provider(cfg) {
-        Ok(provider) => {
-            let name = provider.name.clone();
-            let workflow = workflow(&cfg.writer);
-            let (history, input) = conversation(&original, &previous, &notes);
-            ai::chat(&provider, Some(&workflow), &history, &input)
-                .await
-                .map(|text| (name, clean(&text)))
+    // File paths and links never reach the model: each is swapped for a
+    // ⟦KEEPn⟧ token and put back verbatim afterwards.
+    let (masked, kept) = protect(&original);
+    let masked_prev = mask_known(&previous, &kept);
+    let workflow = workflow(&cfg.writer);
+    let (history, input) = conversation(&masked, &masked_prev, &notes);
+
+    // The chosen provider first, then every other usable one, so a missing
+    // or rejected key falls through to a provider that works.
+    let mut outcome: Result<(String, String)> = Err(anyhow!("No AI provider is set up."));
+    let mut failures: Vec<String> = Vec::new();
+    for provider in candidates(cfg) {
+        let name = provider.name.clone();
+        let reply = ai::chat(&provider, Some(&workflow), &history, &input)
+            .await
+            .and_then(|text| restore(&clean(&text), &kept));
+        match reply {
+            Ok(text) => {
+                if !failures.is_empty() {
+                    info!("writer: fell back to {} ({})", name, failures.join("; "));
+                }
+                outcome = Ok((name, text));
+                break;
+            }
+            Err(e) => {
+                warn!("writer: {} failed: {:#}", name, e);
+                failures.push(format!("{:#}", e));
+            }
         }
-        Err(e) => Err(e),
-    };
+    }
+    if outcome.is_err() && !failures.is_empty() {
+        outcome = Err(anyhow!("{}", failures.join("\n")));
+    }
 
     let mut s = state().lock().unwrap();
     if s.seq != seq {
@@ -153,25 +175,146 @@ pub fn cancel() {
     focus_window(hwnd);
 }
 
-fn pick_provider(cfg: &Config) -> Result<AiProvider> {
+/// Providers to try, in order: the chosen one (even if it lacks a key, so its
+/// setup message is reported), then every other enabled provider that can
+/// actually be called (has a key, or is local and needs none).
+fn candidates(cfg: &Config) -> Vec<AiProvider> {
     let want = &cfg.writer.provider;
-    let mut provider = cfg
+    let chosen = cfg
         .ai
         .providers
         .iter()
-        .find(|p| p.name.eq_ignore_ascii_case(want))
+        .position(|p| p.name.eq_ignore_ascii_case(want))
         .or_else(|| {
             cfg.ai
                 .providers
                 .iter()
-                .find(|p| p.provider_type.eq_ignore_ascii_case(want))
-        })
-        .cloned()
-        .ok_or_else(|| anyhow!("Writer provider '{}' not found in AI settings", want))?;
-    if !cfg.writer.model.is_empty() {
-        provider.model = cfg.writer.model.clone();
+                .position(|p| p.provider_type.eq_ignore_ascii_case(want))
+        });
+    let mut out = Vec::new();
+    if let Some(i) = chosen {
+        let mut p = cfg.ai.providers[i].clone();
+        if !cfg.writer.model.is_empty() {
+            p.model = cfg.writer.model.clone();
+        }
+        out.push(p);
     }
-    Ok(provider)
+    for (i, p) in cfg.ai.providers.iter().enumerate() {
+        if Some(i) == chosen || !p.enabled {
+            continue;
+        }
+        let usable = !ai::needs_key(p) || !ai::with_resolved_key(p).api_key.is_empty();
+        if usable {
+            out.push(p.clone());
+        }
+    }
+    out
+}
+
+/// Is this whitespace-separated word a file path or link that must survive
+/// untouched? Returns the protected span (trailing sentence punctuation is
+/// left outside it).
+fn protected_span(word: &str) -> Option<&str> {
+    let w = word.trim_end_matches(|c: char| ".,;:!?)]}\"'".contains(c));
+    let w = w.trim_start_matches(|c: char| "([{\"'".contains(c));
+    let b = w.as_bytes();
+    let is_drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
+    if w.contains("://") || w.starts_with("\\\\") || w.starts_with("www.") || is_drive {
+        Some(w)
+    } else {
+        None
+    }
+}
+
+fn token(i: usize) -> String {
+    format!("\u{27E6}KEEP{}\u{27E7}", i + 1)
+}
+
+/// Swap every path/link for a ⟦KEEPn⟧ token. Returns the masked text and the
+/// originals in token order.
+fn protect(text: &str) -> (String, Vec<String>) {
+    let mut kept: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(span) = protected_span(word) {
+            if !kept.iter().any(|k| k == span) {
+                kept.push(span.to_string());
+            }
+        }
+    }
+    (mask_known(text, &kept), kept)
+}
+
+/// Replace already-known spans with their tokens (longest first, so a link
+/// that contains another is masked whole).
+fn mask_known(text: &str, kept: &[String]) -> String {
+    let mut order: Vec<usize> = (0..kept.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(kept[i].len()));
+    let mut out = text.to_string();
+    for i in order {
+        out = out.replace(&kept[i], &token(i));
+    }
+    out
+}
+
+/// Put the originals back. A reply that dropped a token is rejected, since
+/// pasting it would silently delete a path or link.
+fn restore(text: &str, kept: &[String]) -> Result<String> {
+    let mut out = text.to_string();
+    for (i, k) in kept.iter().enumerate() {
+        let t = token(i);
+        if !out.contains(&t) {
+            return Err(anyhow!("the AI dropped a file path or link ({}), so its answer was not used", k));
+        }
+        out = out.replace(&t, k);
+    }
+    Ok(out)
+}
+
+/// Ctrl+Space: select the whole field, fix it and paste the result straight
+/// back with no popup. This step only captures; returns false when there is
+/// nothing to fix.
+pub fn capture_all(cfg: &Config) -> bool {
+    if crate::selection::foreground_is_terminal() {
+        return false;
+    }
+    let hwnd = foreground_hwnd();
+    // Let go of Space first: some editors treat Ctrl+A with Space still down
+    // as Ctrl+Space (autocomplete) rather than select-all.
+    std::thread::sleep(Duration::from_millis(80));
+    send_ctrl_a();
+    std::thread::sleep(Duration::from_millis(60));
+    let Some(capture) = crate::selection::capture(cfg) else {
+        info!("writer quick: field is empty");
+        return false;
+    };
+    let mut s = state().lock().unwrap();
+    s.seq += 1;
+    s.status = "working".into();
+    s.original = capture.text;
+    s.result.clear();
+    s.error.clear();
+    s.notes.clear();
+    s.source_hwnd = hwnd;
+    true
+}
+
+/// After `run`, paste the result over the still-selected field. Returns
+/// false when there is no result to paste (an error, or a newer request).
+pub fn finish_quick() -> bool {
+    let (status, result, hwnd) = {
+        let s = state().lock().unwrap();
+        (s.status.clone(), s.result.clone(), s.source_hwnd)
+    };
+    if status != "ready" {
+        return false;
+    }
+    // Only paste if the user is still in the same window.
+    if foreground_hwnd() != hwnd {
+        warn!("writer quick: focus moved; result kept in the popup instead");
+        return false;
+    }
+    accept(&result);
+    true
 }
 
 fn workflow(w: &WriterConfig) -> AiWorkflow {
@@ -213,8 +356,14 @@ fn conversation(original: &str, previous: &str, notes: &[String]) -> (Vec<ChatMe
         return (Vec::new(), original.to_string());
     }
     let history = vec![
-        ChatMessage { role: "user".into(), content: original.to_string() },
-        ChatMessage { role: "assistant".into(), content: previous.to_string() },
+        ChatMessage {
+            role: "user".into(),
+            content: original.to_string(),
+        },
+        ChatMessage {
+            role: "assistant".into(),
+            content: previous.to_string(),
+        },
     ];
     let mut input = String::from(
         "Correct my original text again, applying this feedback on your last attempt:",
@@ -241,7 +390,11 @@ fn clean(text: &str) -> String {
         }
         t = t.trim();
     }
-    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') && t[1..t.len() - 1].find('"').is_none() {
+    if t.len() >= 2
+        && t.starts_with('"')
+        && t.ends_with('"')
+        && t[1..t.len() - 1].find('"').is_none()
+    {
         t = &t[1..t.len() - 1];
     }
     t.to_string()
@@ -274,7 +427,11 @@ fn send_ctrl_a() {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -309,7 +466,10 @@ mod tests {
 
     #[test]
     fn no_rules_leaves_prompt_alone() {
-        let w = WriterConfig { rules: vec![], ..WriterConfig::default() };
+        let w = WriterConfig {
+            rules: vec![],
+            ..WriterConfig::default()
+        };
         assert_eq!(system_prompt(&w), w.system_prompt);
     }
 
@@ -322,6 +482,25 @@ mod tests {
         let (h, input) = conversation("teh cat", "", &[]);
         assert!(h.is_empty());
         assert_eq!(input, "teh cat");
+    }
+
+    #[test]
+    fn paths_and_links_round_trip_untouched() {
+        let src = "see file://192.168.2.50/h_hp/Atom%20HTML/knowledge_graph_viewer.html, \
+                   and D:\\GitHub\\FIS too (https://x.com/a?b=1).";
+        let (masked, kept) = protect(src);
+        assert_eq!(kept.len(), 3);
+        assert!(!masked.contains("192.168"));
+        assert!(masked.contains("\u{27E6}KEEP1\u{27E7},"));
+        let reply = masked.replace("see", "See");
+        let back = restore(&reply, &kept).unwrap();
+        assert_eq!(back, src.replacen("see", "See", 1));
+    }
+
+    #[test]
+    fn dropped_path_is_rejected() {
+        let (_, kept) = protect("open C:\\x\\y.txt now");
+        assert!(restore("Open it now.", &kept).is_err());
     }
 
     #[test]

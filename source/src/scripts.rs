@@ -48,8 +48,8 @@ fn load_actions(cfg: &ScriptsConfig) -> Result<Vec<ScriptAction>> {
     let path = PathBuf::from(&cfg.stratum_root)
         .join("04_config")
         .join("actions.json");
-    let raw = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
+    let raw =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let actions: Vec<ScriptAction> =
         serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
     Ok(actions)
@@ -73,7 +73,9 @@ pub fn run_action(
         .ok_or_else(|| anyhow!("Unknown Stratum action '{}'", action_id))?;
 
     let root = PathBuf::from(&cfg.stratum_root);
-    let module_path = root.join("08_actions").join(format!("{}.py", action.module));
+    let module_path = root
+        .join("08_actions")
+        .join(format!("{}.py", action.module));
     if !module_path.exists() {
         bail!(
             "Action module not found for '{}': {}",
@@ -131,7 +133,9 @@ pub fn run_action(
         );
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string())
 }
 
 /// Loads the action module by path and runs `process(data)`.

@@ -94,6 +94,13 @@ impl PanelManager {
         }
     }
 
+    /// Start an OS window drag (frameless panels call this on mousedown).
+    pub fn drag(&self, name: &str) {
+        if let Some(panel) = self.windows.get(name) {
+            let _ = panel.window.drag_window();
+        }
+    }
+
     /// Hide a panel by name (the toolbar dismisses itself this way)
     pub fn hide(&mut self, name: &str) {
         if let Some(panel) = self.windows.get_mut(name) {
@@ -133,11 +140,12 @@ impl PanelManager {
             .with_decorations(panel_def.decorations)
             .with_always_on_top(panel_def.always_on_top);
 
-        // Give ATOM, Shortcuts, and Mission Control their dedicated gold identity in Alt+Tab and taskbar.
-        if name == "atom-builder" || name == "shortcuts" || name == "mission-control" {
-            if let Some(icon) = atom_builder_window_icon() {
-                builder = builder.with_window_icon(Some(icon));
-            }
+        // Every panel needs an explicit identity in Alt+Tab and the taskbar.
+        // Keep the existing gold artwork for its dedicated surfaces and use
+        // the Nerve artwork everywhere else (including remote-backed panels
+        // such as Search).
+        if let Some(icon) = panel_window_icon(name) {
+            builder = builder.with_window_icon(Some(icon));
         }
 
         if panel_def.follow_cursor {
@@ -182,8 +190,7 @@ impl PanelManager {
                 let file_path = html_dir.join(file_name);
 
                 let content = std::fs::read(&file_path).unwrap_or_else(|_| {
-                    format!("<html><body>File not found: {}</body></html>", file_name)
-                        .into_bytes()
+                    format!("<html><body>File not found: {}</body></html>", file_name).into_bytes()
                 });
 
                 let mime = guess_mime(file_name);
@@ -237,6 +244,22 @@ fn atom_builder_window_icon() -> Option<Icon> {
     Icon::from_rgba(rgba.into_raw(), 64, 64).ok()
 }
 
+fn nerve_window_icon() -> Option<Icon> {
+    let source = include_bytes!("../assets/nerve.ico");
+    let decoded = image::load_from_memory(source).ok()?;
+    let rgba = decoded
+        .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
+    Icon::from_rgba(rgba.into_raw(), 64, 64).ok()
+}
+
+fn panel_window_icon(name: &str) -> Option<Icon> {
+    match name {
+        "atom-builder" | "shortcuts" | "mission-control" => atom_builder_window_icon(),
+        _ => nerve_window_icon(),
+    }
+}
+
 /// Position a floating surface near the mouse without letting it fall off
 /// screen. Placed slightly below-right of the cursor so it does not cover the
 /// text the user just selected.
@@ -275,14 +298,10 @@ fn cursor_anchor(width: u32, height: u32) -> (i32, i32) {
 fn convert_to_custom_protocol(url: &str, html_dir: &std::path::Path) -> String {
     // If it's a file:// URL pointing to our html directory, convert to nerve://
     if url.starts_with("file:///") {
-        let html_dir_str = html_dir
-            .to_string_lossy()
-            .replace('\\', "/");
+        let html_dir_str = html_dir.to_string_lossy().replace('\\', "/");
 
         // Extract just the filename from the file URL
-        let url_path = url
-            .trim_start_matches("file:///")
-            .replace('\\', "/");
+        let url_path = url.trim_start_matches("file:///").replace('\\', "/");
 
         if url_path.starts_with(&html_dir_str) {
             let relative = url_path.trim_start_matches(&html_dir_str as &str);

@@ -188,7 +188,10 @@ async fn pull_config(cfg: &Arc<Mutex<Config>>) -> Result<()> {
                         timestamp: rc.timestamp.unwrap_or_default(),
                     })
                     .collect();
-                info!("Synced {} clipboard history entries from remote", c.clip_slots.len());
+                info!(
+                    "Synced {} clipboard history entries from remote",
+                    c.clip_slots.len()
+                );
             }
         } else {
             warn!("Clipboard history sync failed: {}", r.status());
