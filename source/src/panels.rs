@@ -180,6 +180,12 @@ impl PanelManager {
 
         let webview = match WebViewBuilder::new()
             .with_url(&url)
+            // "#mode=<tab>" in a panel URL opens tpsearch on that tab.
+            .with_initialization_script(
+                r#"(function(){var m=/#mode=([\w-]+)/.exec(location.hash);if(!m)return;
+var tries=0;(function pick(){var t=document.querySelector('[data-mode="'+m[1]+'"]');
+if(t){t.click();}else if(tries++<50){setTimeout(pick,100);}})();})();"#,
+            )
             .with_devtools(true)
             .with_transparent(false)
             .with_custom_protocol("nerve".into(), move |_webview_id, request| {

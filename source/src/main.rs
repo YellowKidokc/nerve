@@ -127,6 +127,26 @@ fn ensure_mission_control_running() {
     }
 }
 
+/// True when something on `address` returns an HTTP response within 3 s.
+fn tpsearch_answers(address: &std::net::SocketAddr) -> bool {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(address, Duration::from_millis(500))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    if stream
+        .write_all(b"GET /api/collections HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut head = [0u8; 12];
+    matches!(stream.read(&mut head), Ok(n) if n >= 5 && head.starts_with(b"HTTP/"))
+}
+
 /// Start `tpsearch serve` (the search panel's backend) on 7878 unless
 /// something already listens there. Looks next to nerve.exe, then on PATH.
 fn ensure_tpsearch_running() {
@@ -138,8 +158,21 @@ fn ensure_tpsearch_running() {
 
     let address: SocketAddr = "127.0.0.1:7878".parse().expect("static socket address");
     if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
-        info!("tpsearch already listening on 127.0.0.1:7878");
-        return;
+        // An open port is not enough: a tpsearch that hung at startup kept
+        // 7878 bound while never answering, so both search panels sat blank.
+        if tpsearch_answers(&address) {
+            info!("tpsearch already serving on 127.0.0.1:7878");
+            return;
+        }
+        error!("tpsearch holds 7878 but does not answer; restarting it");
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "tpsearch.exe"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+        std::thread::sleep(Duration::from_millis(500));
     }
     let local = std::env::current_exe()
         .ok()
@@ -351,7 +384,11 @@ fn main() -> Result<()> {
     let hotkey_proxy = proxy.clone();
     std::thread::spawn(move || loop {
         if let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().recv() {
-            let _ = hotkey_proxy.send_event(AppEvent::HotkeyTriggered(event.id()));
+            // A shortcut is one action. Forwarding the release as well starts
+            // a second capture while the first correction is still running.
+            if event.state() == global_hotkey::HotKeyState::Pressed {
+                let _ = hotkey_proxy.send_event(AppEvent::HotkeyTriggered(event.id()));
+            }
         }
     });
 
@@ -417,7 +454,7 @@ fn main() -> Result<()> {
                 }
 
                 AppEvent::TogglePanel(name) => {
-                    if name == "search" {
+                    if name == "search" || name == "corpus" {
                         ensure_tpsearch_running();
                     }
                     panel_mgr.toggle(&name, event_loop, &cfg);
@@ -447,6 +484,7 @@ fn main() -> Result<()> {
                 AppEvent::HotkeyTriggered(id) => {
                     let cfg_lock = cfg.lock().unwrap();
                     if let Some(action) = cfg_lock.hotkey_action(id) {
+                        info!("Hotkey action: {}", action);
                         match action.as_str() {
                             "toggle_clipboard" => {
                                 let _ = proxy.send_event(AppEvent::TogglePanel("clipboard".into()));

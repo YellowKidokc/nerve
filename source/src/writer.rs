@@ -452,6 +452,41 @@ fn send_ctrl_a() {
 mod tests {
     use super::*;
 
+    /// Opt-in integration check; never captures or pastes into a real window.
+    #[test]
+    #[ignore = "requires the local qwen3:4b-instruct Ollama model"]
+    fn local_model_corrects_spelling_and_preserves_paths() {
+        let mut cfg = Config::default();
+        cfg.writer.provider = "Local verification".into();
+        cfg.ai.providers = vec![AiProvider {
+            name: cfg.writer.provider.clone(),
+            provider_type: "ollama".into(),
+            api_key: String::new(),
+            endpoint: "http://127.0.0.1:11434/v1/chat/completions".into(),
+            model: "qwen3:4b-instruct".into(),
+            enabled: true,
+        }];
+        {
+            let mut s = state().lock().unwrap();
+            *s = State {
+                seq: 1,
+                status: "working".into(),
+                original: "This sentense has a speling mistake. Keep D:\\GitHub\\nerve.".into(),
+                ..State::default()
+            };
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(run(&cfg));
+        let s = snapshot();
+        assert_eq!(s.status, "ready", "{}", s.error);
+        assert!(s.result.contains("sentence"), "{}", s.result);
+        assert!(s.result.contains("spelling"), "{}", s.result);
+        assert!(s.result.contains("D:\\GitHub\\nerve"), "{}", s.result);
+    }
+
     #[test]
     fn rules_are_appended_to_the_prompt() {
         let w = WriterConfig {

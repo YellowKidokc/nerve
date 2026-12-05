@@ -1172,7 +1172,8 @@ fn default_panels() -> Vec<PanelDef> {
         PanelDef {
             name: "corpus".into(),
             title: "YouTube Apologetics Corpus Search".into(),
-            url: "http://127.0.0.1:8501/".into(),
+            // tpsearch serve, opened on its YouTube / Transcripts tab.
+            url: "http://127.0.0.1:7878/#mode=youtube".into(),
             width: 1400,
             height: 920,
             x: None,
@@ -1508,7 +1509,11 @@ impl Config {
                 let is_legacy_local = legacy_file
                     .map(|file| normalized_url.ends_with(&format!("/{file}")))
                     .unwrap_or(false);
-                if existing.url == "about:blank" || is_legacy_local {
+                // The corpus panel once pointed at a Streamlit app on 8501
+                // that nothing starts; it now uses tpsearch's YouTube mode.
+                let is_dead_corpus =
+                    existing.name == "corpus" && existing.url.contains("127.0.0.1:8501");
+                if existing.url == "about:blank" || is_legacy_local || is_dead_corpus {
                     existing.url = required.url;
                 }
             } else {
