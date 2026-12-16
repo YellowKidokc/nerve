@@ -938,6 +938,11 @@ fn default_hotkeys() -> Vec<HotkeyBinding> {
             runtime_id: None,
         },
         HotkeyBinding {
+            keys: "Ctrl+Alt+F".into(),
+            action: "toggle_fis".into(),
+            runtime_id: None,
+        },
+        HotkeyBinding {
             // F8 is taken by something else on this machine; F9 was free.
             keys: "Ctrl+Alt+F9".into(),
             action: "tts_stop".into(),
@@ -1176,6 +1181,22 @@ fn default_panels() -> Vec<PanelDef> {
             url: "http://127.0.0.1:7878/#mode=youtube".into(),
             width: 1400,
             height: 920,
+            x: None,
+            y: None,
+            always_on_top: false,
+            decorations: true,
+            follow_cursor: false,
+            open_at_startup: false,
+        },
+        PanelDef {
+            // River FIS Desktop Organizer (David-OSv3 apps/desktop-organizer);
+            // started by ensure_riverfis_running. Same Search Everything page
+            // as the organizer app on port 8420 — one engine, two places.
+            name: "fis".into(),
+            title: "FIS Search".into(),
+            url: "http://127.0.0.1:8420/search".into(),
+            width: 1300,
+            height: 900,
             x: None,
             y: None,
             always_on_top: false,

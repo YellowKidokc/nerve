@@ -27,6 +27,7 @@ mod window_mgmt;
 mod writer;
 
 use anyhow::Result;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -128,7 +129,7 @@ fn ensure_mission_control_running() {
 }
 
 /// True when something on `address` returns an HTTP response within 3 s.
-fn tpsearch_answers(address: &std::net::SocketAddr) -> bool {
+fn http_answers(address: &std::net::SocketAddr, probe_path: &str) -> bool {
     use std::io::{Read, Write};
     use std::time::Duration;
     let Ok(mut stream) = std::net::TcpStream::connect_timeout(address, Duration::from_millis(500))
@@ -138,13 +139,17 @@ fn tpsearch_answers(address: &std::net::SocketAddr) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
     if stream
-        .write_all(b"GET /api/collections HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", probe_path).as_bytes())
         .is_err()
     {
         return false;
     }
     let mut head = [0u8; 12];
     matches!(stream.read(&mut head), Ok(n) if n >= 5 && head.starts_with(b"HTTP/"))
+}
+
+fn tpsearch_answers(address: &std::net::SocketAddr) -> bool {
+    http_answers(address, "/api/collections")
 }
 
 /// Start `tpsearch serve` (the search panel's backend) on 7878 unless
@@ -217,6 +222,70 @@ fn ensure_tpsearch_running() {
     }
 }
 
+/// Start the River FIS Desktop Organizer (David-OSv3 apps/desktop-organizer)
+/// on 8420 unless something already answers there. The FIS Search panel shows
+/// the organizer's Search Everything page, so opening the panel must not
+/// depend on David having run START.bat first.
+fn ensure_riverfis_running() {
+    use std::net::{SocketAddr, TcpStream};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::time::Duration;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let address: SocketAddr = "127.0.0.1:8420".parse().expect("static socket address");
+    if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+        if http_answers(&address, "/api/search-stats") {
+            info!("River FIS organizer already serving on 127.0.0.1:8420");
+            return;
+        }
+        error!("port 8420 is occupied but the organizer does not answer; restarting it");
+        // Kill only python processes running the organizer server — never a
+        // blanket taskkill on python.exe.
+        let _ = Command::new("powershell")
+            .args([
+                "-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | \
+                 Where-Object { $_.CommandLine -like '*src.server*' } | \
+                 ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Prefer the David-OSv3 repo venv; fall back to python on PATH.
+    let app_dir = Path::new(r"D:\GitHub\David-OSv3\apps\desktop-organizer");
+    let venv_py = Path::new(r"D:\GitHub\David-OSv3\.venv\Scripts\python.exe");
+    let exe: std::ffi::OsString = if venv_py.exists() {
+        venv_py.as_os_str().to_os_string()
+    } else {
+        "python".into()
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.args(["-m", "src.server", "--port", "8420", "--no-browser"])
+        .current_dir(app_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0);
+    match cmd.spawn() {
+        Ok(_) => {
+            info!("River FIS organizer started on 127.0.0.1:8420");
+            for _ in 0..30 {
+                if http_answers(&address, "/api/search-stats") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        Err(e) => error!("Could not start River FIS organizer: {}", e),
+    }
+}
+
 fn main() -> Result<()> {
     // Initialize logging
     tracing_subscriber::fmt()
@@ -271,6 +340,7 @@ fn main() -> Result<()> {
     let cfg = Arc::new(Mutex::new(cfg));
     ensure_mission_control_running();
     ensure_tpsearch_running();
+    ensure_riverfis_running();
     {
         let cfg_lock = cfg.lock().unwrap();
         clipboard::refresh_slots_from_config(&cfg_lock);
@@ -456,6 +526,9 @@ fn main() -> Result<()> {
                 AppEvent::TogglePanel(name) => {
                     if name == "search" || name == "corpus" {
                         ensure_tpsearch_running();
+                    }
+                    if name == "fis" {
+                        ensure_riverfis_running();
                     }
                     panel_mgr.toggle(&name, event_loop, &cfg);
                 }
