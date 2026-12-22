@@ -1,4 +1,4 @@
-/* AXIOM SEEDS — generated from worker/seed/axioms.seed.json. Fallback data for the Axiom Explorer when the Nerve Sync API is unreachable. */
+/* AXIOM SEEDS — generated from api/worker/seed/axioms.seed.json. Fallback data for the Axiom Explorer when the Nerve Sync API is unreachable. */
 window.AXIOM_SEED_BATCH = 
 {
   "packet_type": "axiom-batch",

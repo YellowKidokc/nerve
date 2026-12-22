@@ -1,7 +1,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-const api=require('../source/html/atoms/ckg-import.js');
+const api=require('../../source/html/atoms/ckg-import.js');
 const jsonPath='C:/Users/David/Documents/faiththruphysics.com/80_OPERATIONS/81_API/0002-a1-2-distinction_CKG_MASTER.json';
 const mdPath='//192.168.2.50/h_hp/Desktop/_____pipeline-workflows-main/EVIDENCE_CHAIN_INTAKE/OUTBOX/01_CATEGORIZED_DOMAINS/09_AXIOM_CHAIN_AND_FORMAL_AUDIT/Lean4_and_Z3_Verification_Routes/does-mathematical-truth-require-a-logos-998d0aa9.knowledge-b8ce38d0.md';
 test('exact Distinction JSON maps all 12 predicates without inventing diagnostics',()=>{
