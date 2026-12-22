@@ -1,5 +1,20 @@
 # Nerve / ClipSync Agent — Development Log
 
+## Session: 2026-12-16
+
+### FIS Search panel (River FIS Desktop Organizer integration)
+
+- New "FIS Search" panel (Ctrl+Alt+F, tray menu under Corpus Search) opens
+  `http://127.0.0.1:8420/search` — the Search Everything page of the
+  David-OSv3 `apps/desktop-organizer`. Same engine, two places: the organizer
+  app and inside nerve.
+- `ensure_riverfis_running()` starts the organizer server at login and when
+  the panel opens, mirroring `ensure_tpsearch_running`. Uses the David-OSv3
+  repo venv python, falls back to `python` on PATH. If port 8420 is occupied
+  but unresponsive, it kills only python processes whose command line contains
+  `src.server` (never a blanket python kill), then restarts.
+- `tpsearch_answers` generalized into `http_answers(address, probe_path)`.
+
 ## Session: 2026-04-10
 
 ### What We Fixed

@@ -235,6 +235,9 @@
         <label>Trigger Keyword (or /slash command)</label>
         <input type="text" id="hsTrigger" placeholder="e.g. DEER, /deep, SHELL" style="font-family:monospace; font-weight:bold" />
       </div>
+      <div class="modifiers">
+        <label><input type="checkbox" id="hsWord"> Require word boundary</label>
+      </div>
     </div>
 
     <div class="field">
@@ -274,6 +277,7 @@
             <th>Trigger</th>
             <th>Description</th>
             <th>Action / Output Preview</th>
+            <th>Status / Requirement</th>
           </tr>
         </thead>
         <tbody id="libraryBody"></tbody>
@@ -284,7 +288,7 @@
 
 <div class="status-bar">
   <span id="statusBar">Ready — Nerve Rust Engine Active</span>
-  <span>Endpoints: Desktop :11434 | NAS :11434 | CF Tunnel</span>
+  <span id="engineStatus">Text engine: detecting...</span>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -310,12 +314,18 @@
         ? '<span class="badge-tag badge-hotkey">Hotkey</span>' 
         : `<span class="badge-tag badge-hotstring">${isPrompt ? 'Slash Prompt' : 'Hotstring'}</span>`;
       const preview = (item.output || '').substring(0, 50);
+      const status = isHk
+        ? `${item.status || 'Unknown'} — ${item.requirement || ''}`
+        : `Espanso${item.word ? ' — word boundary' : ' — immediate'}`;
+      const statusColor = (item.status || '').startsWith('Conflict') || (item.status || '').startsWith('Invalid')
+        ? 'var(--danger)' : 'var(--accent2)';
 
       return `<tr class="${i === selectedIndex ? 'selected' : ''}" onclick="selectItem(${i})">
         <td>${badge}</td>
         <td style="font-family:monospace; font-weight:600; color:var(--accent);">${escHtml(trigger)}</td>
         <td>${escHtml(item.description || '')}</td>
         <td style="font-family:monospace; color:var(--text-dim);">${escHtml(preview)}</td>
+        <td style="font-size:10px; color:${statusColor};">${escHtml(status)}</td>
       </tr>`;
     }).join('');
 
@@ -349,6 +359,7 @@
       document.getElementById('hotkeyAction').value = item.action || 'send_text';
     } else {
       document.getElementById('hsTrigger').value = item.trigger || '';
+      document.getElementById('hsWord').checked = !!item.word;
     }
 
     document.getElementById('itemDesc').value = item.description || '';
@@ -386,6 +397,7 @@
         return;
       }
       newItem.trigger = trigger;
+      newItem.word = document.getElementById('hsWord').checked;
     }
 
     if (selectedIndex >= 0) {
@@ -424,6 +436,7 @@
     document.getElementById('itemOutput').value = '';
     document.getElementById('hsTrigger').value = '';
     document.getElementById('hotkeyKey').value = '';
+    document.getElementById('hsWord').checked = false;
   }
 
   function exportConfig() {
@@ -442,6 +455,7 @@
         type: 'save_shortcuts',
         items: items
       }));
+      setTimeout(requestShortcutsFromAgent, 500);
     } catch(e) {
       localStorage.setItem('clipsync-shortcuts', JSON.stringify(items));
     }

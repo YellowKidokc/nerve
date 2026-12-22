@@ -376,7 +376,10 @@ fn capture_file(src: &Path, root: &Path, out: &Path) -> Result<CaptureResult> {
 
     // Sidecar identity derives from the path, so a re-run finds the same
     // record instead of accumulating duplicates for one file.
-    let id = format!("SC-{}", &sha256_bytes(rel.to_string_lossy().as_bytes())[..16]);
+    let id = format!(
+        "SC-{}",
+        &sha256_bytes(rel.to_string_lossy().as_bytes())[..16]
+    );
     let dir = out.join("sidecars");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.json", id));

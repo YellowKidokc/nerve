@@ -132,7 +132,11 @@ fn to_item(sc: Sidecar) -> ReviewItem {
 
 fn unreadable(path: &Path, err: &str) -> ReviewItem {
     ReviewItem {
-        sidecar_id: path.file_stem().unwrap_or_default().to_string_lossy().into(),
+        sidecar_id: path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
         canonization_class: "UNKNOWN".into(),
         status: "UNREADABLE".into(),
         source_path: path.to_string_lossy().replace('\\', "/"),
@@ -253,7 +257,8 @@ mod tests {
 
     fn write(root: &Path, sc: &Sidecar) {
         std::fs::write(
-            root.join("sidecars").join(format!("{}.json", sc.sidecar_id)),
+            root.join("sidecars")
+                .join(format!("{}.json", sc.sidecar_id)),
             serde_json::to_string_pretty(sc).unwrap(),
         )
         .unwrap();

@@ -3,7 +3,7 @@ source/target/
 source/Cargo.lock
 
 # Node modules (worker)
-worker/node_modules/
+api/worker/node_modules/
 
 # OS files
 .DS_Store
@@ -33,8 +33,8 @@ __pycache__/
 
 # Cloudflare Wrangler cache
 .wrangler/
-worker/.wrangler/
-atom-cloud/.wrangler/
+api/worker/.wrangler/
+api/atom-cloud/.wrangler/
 
 # Temp
 tmp/

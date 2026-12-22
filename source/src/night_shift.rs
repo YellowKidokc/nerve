@@ -217,7 +217,11 @@ pub fn load() -> Queue {
     let path = queue_path();
     match std::fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
-            warn!("night shift: {} is not valid, using an empty queue: {}", path.display(), e);
+            warn!(
+                "night shift: {} is not valid, using an empty queue: {}",
+                path.display(),
+                e
+            );
             Queue::empty()
         }),
         Err(_) => Queue::starter(),
@@ -250,7 +254,12 @@ fn update<F: FnOnce(&mut Queue)>(f: F) -> Result<()> {
 
 impl Queue {
     fn empty() -> Self {
-        Self { enabled: false, idle_minutes: default_idle_minutes(), output_root: String::new(), tasks: vec![] }
+        Self {
+            enabled: false,
+            idle_minutes: default_idle_minutes(),
+            output_root: String::new(),
+            tasks: vec![],
+        }
     }
 
     /// First-launch queue: the routine that should always run, disabled and
@@ -310,7 +319,10 @@ impl Queue {
 // ---------------------------------------------------------------------------
 
 fn new_run_id(task_id: &str) -> String {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
     format!("NS-{}-{:x}", task_id, nanos)
 }
 
@@ -340,7 +352,13 @@ impl Log {
 
 /// Run one task to completion, cancellation or timeout. Always returns a
 /// record and always writes it to `runs/`; failures are outcomes, not errors.
-pub fn run_task(q: &Queue, task: &Task, mode: &str, cancel: Arc<AtomicBool>, emit: Option<Emit>) -> RunRecord {
+pub fn run_task(
+    q: &Queue,
+    task: &Task,
+    mode: &str,
+    cancel: Arc<AtomicBool>,
+    emit: Option<Emit>,
+) -> RunRecord {
     let run_id = new_run_id(&task.id);
     let started_at = now_iso();
     let runs = match out_dir(q, "runs") {
@@ -370,11 +388,21 @@ pub fn run_task(q: &Queue, task: &Task, mode: &str, cancel: Arc<AtomicBool>, emi
 
     let deadline = Instant::now() + Duration::from_secs(task.max_minutes.max(1) * 60);
     let result = match &task.job {
-        Job::Command { program, args, cwd } => run_command(q, &run_id, program, args, cwd, &cancel, deadline, &log),
-        Job::ChangeScan { roots, extensions } => change_scan(q, &task.id, roots, extensions, &cancel, &log),
-        Job::OllamaReview { endpoint, model, prompt, canon_file, max_files } => {
-            ollama_review(q, &run_id, endpoint, model, prompt, canon_file, *max_files, &cancel, deadline, &log)
+        Job::Command { program, args, cwd } => {
+            run_command(q, &run_id, program, args, cwd, &cancel, deadline, &log)
         }
+        Job::ChangeScan { roots, extensions } => {
+            change_scan(q, &task.id, roots, extensions, &cancel, &log)
+        }
+        Job::OllamaReview {
+            endpoint,
+            model,
+            prompt,
+            canon_file,
+            max_files,
+        } => ollama_review(
+            q, &run_id, endpoint, model, prompt, canon_file, *max_files, &cancel, deadline, &log,
+        ),
     };
     let (outcome, summary) = match result {
         Ok(s) => (Outcome::Complete, s),
@@ -415,7 +443,10 @@ pub fn run_task(q: &Queue, task: &Task, mode: &str, cancel: Arc<AtomicBool>, emi
 }
 
 fn latest_changes(q: &Queue) -> Option<PathBuf> {
-    let p = Path::new(&q.output_root).join("night_shift").join("changes").join("latest.json");
+    let p = Path::new(&q.output_root)
+        .join("night_shift")
+        .join("changes")
+        .join("latest.json");
     p.is_file().then_some(p)
 }
 
@@ -441,7 +472,10 @@ fn run_command(
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUNBUFFERED", "1")
         .env("NIGHTSHIFT_RUN_ID", run_id)
-        .env("NIGHTSHIFT_OUTPUT", Path::new(&q.output_root).join("night_shift"));
+        .env(
+            "NIGHTSHIFT_OUTPUT",
+            Path::new(&q.output_root).join("night_shift"),
+        );
     if let Some(changes) = latest_changes(q) {
         cmd.env("NIGHTSHIFT_CHANGES", changes);
     }
@@ -451,12 +485,20 @@ fn run_command(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     log.line(&format!("$ {} {}", program, args.join(" ")));
-    let mut child = cmd.spawn().with_context(|| format!("starting {}", program))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("starting {}", program))?;
 
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let readers: Vec<_> = [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
     ]
     .into_iter()
     .flatten()
@@ -530,7 +572,11 @@ pub struct Changes {
 
 impl Changes {
     fn total(&self) -> usize {
-        self.added.len() + self.modified.len() + self.deleted.len() + self.moved.len() + self.copied.len()
+        self.added.len()
+            + self.modified.len()
+            + self.deleted.len()
+            + self.moved.len()
+            + self.copied.len()
     }
     /// Files worth a second look by later tasks: content that is new here.
     pub fn touched(&self) -> Vec<String> {
@@ -542,7 +588,9 @@ impl Changes {
 }
 
 fn walk(root: &Path, exts: &HashSet<String>, cancel: &AtomicBool, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
     for e in entries.flatten() {
         if cancel.load(Ordering::Relaxed) {
             return;
@@ -555,7 +603,10 @@ fn walk(root: &Path, exts: &HashSet<String>, cancel: &AtomicBool, out: &mut Vec<
         match e.file_type() {
             Ok(t) if t.is_dir() => walk(&p, exts, cancel, out),
             Ok(t) if t.is_file() => {
-                let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let ext = p
+                    .extension()
+                    .map(|x| x.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
                 if exts.is_empty() || exts.contains(&ext) {
                     out.push(p);
                 }
@@ -576,7 +627,10 @@ fn diff(prev: &HashMap<String, Seen>, now: &HashMap<String, Seen>) -> Changes {
 
     let mut gone_by_hash: HashMap<&str, Vec<&String>> = HashMap::new();
     for g in &gone {
-        gone_by_hash.entry(prev[*g].sha256.as_str()).or_default().push(g);
+        gone_by_hash
+            .entry(prev[*g].sha256.as_str())
+            .or_default()
+            .push(g);
     }
     let mut stayed_by_hash: HashMap<&str, &String> = HashMap::new();
     for (k, v) in now {
@@ -585,7 +639,12 @@ fn diff(prev: &HashMap<String, Seen>, now: &HashMap<String, Seen>) -> Changes {
         }
     }
     let mut moved_from: HashSet<&String> = HashSet::new();
-    let pair = |from: &str, to: &str| BTreeMap::from([("from".to_string(), from.to_string()), ("to".to_string(), to.to_string())]);
+    let pair = |from: &str, to: &str| {
+        BTreeMap::from([
+            ("from".to_string(), from.to_string()),
+            ("to".to_string(), to.to_string()),
+        ])
+    };
 
     for n in new {
         let h = now[n].sha256.as_str();
@@ -598,7 +657,11 @@ fn diff(prev: &HashMap<String, Seen>, now: &HashMap<String, Seen>) -> Changes {
             c.added.push(n.clone());
         }
     }
-    c.deleted = gone.into_iter().filter(|g| !moved_from.contains(g)).cloned().collect();
+    c.deleted = gone
+        .into_iter()
+        .filter(|g| !moved_from.contains(g))
+        .cloned()
+        .collect();
     let mut modified: Vec<String> = now
         .iter()
         .filter(|(k, v)| prev.get(*k).map_or(false, |p| p.sha256 != v.sha256))
@@ -609,7 +672,14 @@ fn diff(prev: &HashMap<String, Seen>, now: &HashMap<String, Seen>) -> Changes {
     c
 }
 
-fn change_scan(q: &Queue, task_id: &str, roots: &[String], exts: &[String], cancel: &AtomicBool, log: &Log) -> Result<String> {
+fn change_scan(
+    q: &Queue,
+    task_id: &str,
+    roots: &[String],
+    exts: &[String],
+    cancel: &AtomicBool,
+    log: &Log,
+) -> Result<String> {
     if roots.is_empty() {
         bail!("no folders to scan");
     }
@@ -621,7 +691,10 @@ fn change_scan(q: &Queue, task_id: &str, roots: &[String], exts: &[String], canc
         serde_json::from_slice(&std::fs::read(&manifest_path)?).context("reading manifest")?
     };
 
-    let exts: HashSet<String> = exts.iter().map(|e| e.trim_start_matches('.').to_lowercase()).collect();
+    let exts: HashSet<String> = exts
+        .iter()
+        .map(|e| e.trim_start_matches('.').to_lowercase())
+        .collect();
     let mut files = Vec::new();
     for root in roots {
         let r = Path::new(root);
@@ -633,7 +706,11 @@ fn change_scan(q: &Queue, task_id: &str, roots: &[String], exts: &[String], canc
     if cancel.load(Ordering::Relaxed) {
         bail!("stopped: user returned");
     }
-    log.line(&format!("{} files in {} folder(s)", files.len(), roots.len()));
+    log.line(&format!(
+        "{} files in {} folder(s)",
+        files.len(),
+        roots.len()
+    ));
 
     let mut now: HashMap<String, Seen> = HashMap::with_capacity(files.len());
     let mut hashed = 0usize;
@@ -642,15 +719,25 @@ fn change_scan(q: &Queue, task_id: &str, roots: &[String], exts: &[String], canc
             // Keep the old manifest: a half scan must not look like deletions.
             bail!("stopped: user returned");
         }
-        let Ok(meta) = std::fs::metadata(&f) else { continue };
+        let Ok(meta) = std::fs::metadata(&f) else {
+            continue;
+        };
         let key = f.to_string_lossy().to_string();
-        let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
         let seen = match prev.get(&key) {
             Some(p) if p.size == meta.len() && p.mtime == mtime => p.clone(),
             _ => {
                 hashed += 1;
                 match sha256_file(&f) {
-                    Ok(h) => Seen { size: meta.len(), mtime, sha256: h },
+                    Ok(h) => Seen {
+                        size: meta.len(),
+                        mtime,
+                        sha256: h,
+                    },
                     Err(e) => {
                         log.line(&format!("skip {}: {}", key, e));
                         continue;
@@ -661,7 +748,11 @@ fn change_scan(q: &Queue, task_id: &str, roots: &[String], exts: &[String], canc
         now.insert(key, seen);
     }
 
-    let mut changes = if first { Changes::default() } else { diff(&prev, &now) };
+    let mut changes = if first {
+        Changes::default()
+    } else {
+        diff(&prev, &now)
+    };
     changes.scanned_at = now_iso();
     changes.roots = roots.to_vec();
     changes.baseline = first;
@@ -669,11 +760,18 @@ fn change_scan(q: &Queue, task_id: &str, roots: &[String], exts: &[String], canc
     let changes_dir = out_dir(q, "changes")?;
     let json = serde_json::to_vec_pretty(&changes)?;
     let stamp = changes.scanned_at.replace(':', "-");
-    write_atomic(&changes_dir.join(format!("{}-{}.json", task_id, stamp)), &json)?;
+    write_atomic(
+        &changes_dir.join(format!("{}-{}.json", task_id, stamp)),
+        &json,
+    )?;
     write_atomic(&changes_dir.join("latest.json"), &json)?;
     write_atomic(&manifest_path, &serde_json::to_vec(&now)?)?;
 
-    for (label, list) in [("added", &changes.added), ("modified", &changes.modified), ("deleted", &changes.deleted)] {
+    for (label, list) in [
+        ("added", &changes.added),
+        ("modified", &changes.modified),
+        ("deleted", &changes.deleted),
+    ] {
         for p in list.iter().take(40) {
             log.line(&format!("  {:<8} {}", label, p));
         }
@@ -716,7 +814,8 @@ fn ollama_review(
     deadline: Instant,
     log: &Log,
 ) -> Result<String> {
-    let changes_path = latest_changes(q).ok_or_else(|| anyhow!("no change scan yet: run a change_scan task first"))?;
+    let changes_path = latest_changes(q)
+        .ok_or_else(|| anyhow!("no change scan yet: run a change_scan task first"))?;
     let changes: Changes = serde_json::from_slice(&std::fs::read(&changes_path)?)?;
     let files = changes.touched();
     if files.is_empty() {
@@ -725,11 +824,16 @@ fn ollama_review(
     let canon = if canon_file.trim().is_empty() {
         String::new()
     } else {
-        std::fs::read_to_string(canon_file).with_context(|| format!("reading canon {}", canon_file))?
+        std::fs::read_to_string(canon_file)
+            .with_context(|| format!("reading canon {}", canon_file))?
     };
 
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()?;
     let mut report = format!(
         "# Night Shift · Ollama review\n\nrun `{}` · model `{}` · {}\n\nAll findings are AI_PROPOSED. Nothing was changed.\n\n",
         run_id, model, now_iso()
@@ -747,14 +851,25 @@ fn ollama_review(
         let full = if canon.is_empty() {
             format!("{}\n\n=== DOCUMENT: {} ===\n{}", prompt, f, text)
         } else {
-            format!("{}\n\n=== CANON REFERENCE ===\n{}\n\n=== DOCUMENT: {} ===\n{}", prompt, canon, f, text)
+            format!(
+                "{}\n\n=== CANON REFERENCE ===\n{}\n\n=== DOCUMENT: {} ===\n{}",
+                prompt, canon, f, text
+            )
         };
         log.line(&format!("→ {}", f));
         let body = serde_json::json!({ "model": model, "prompt": full, "stream": false });
         let reply: Result<String> = rt.block_on(async {
-            let r = client.post(endpoint).json(&body).send().await?.error_for_status()?;
+            let r = client
+                .post(endpoint)
+                .json(&body)
+                .send()
+                .await?
+                .error_for_status()?;
             let v: serde_json::Value = r.json().await?;
-            Ok(v.get("response").and_then(|s| s.as_str()).unwrap_or("").to_string())
+            Ok(v.get("response")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string())
         });
         match reply {
             Ok(answer) => {
@@ -771,9 +886,17 @@ fn ollama_review(
     write_atomic(&path, report.as_bytes())?;
     log.line(&format!("report: {}", path.display()));
     if cancel.load(Ordering::Relaxed) {
-        bail!("stopped after {} file(s): user returned (partial report kept)", done);
+        bail!(
+            "stopped after {} file(s): user returned (partial report kept)",
+            done
+        );
     }
-    Ok(format!("{} of {} file(s) reviewed → {}", done, files.len().min(max_files), path.display()))
+    Ok(format!(
+        "{} of {} file(s) reviewed → {}",
+        done,
+        files.len().min(max_files),
+        path.display()
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -786,9 +909,18 @@ fn walk_cancel() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
 }
 
 /// Run a task now with live output. `done` receives the record.
-pub fn walk_through(task_id: &str, emit: Emit, done: Box<dyn FnOnce(RunRecord) + Send>) -> Result<()> {
+pub fn walk_through(
+    task_id: &str,
+    emit: Emit,
+    done: Box<dyn FnOnce(RunRecord) + Send>,
+) -> Result<()> {
     let q = load();
-    let task = q.tasks.iter().find(|t| t.id == task_id).cloned().ok_or_else(|| anyhow!("no task '{}'", task_id))?;
+    let task = q
+        .tasks
+        .iter()
+        .find(|t| t.id == task_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("no task '{}'", task_id))?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut m = walk_cancel().lock().unwrap();
@@ -817,12 +949,23 @@ pub fn stop_walk(task_id: &str) {
 pub fn approve(task_id: &str) -> Result<()> {
     let _g = file_lock().lock().unwrap();
     let mut q = load();
-    let t = q.tasks.iter_mut().find(|t| t.id == task_id).ok_or_else(|| anyhow!("no task '{}'", task_id))?;
-    let rec = t.last_run.as_ref().ok_or_else(|| anyhow!("walk it through once first"))?;
+    let t = q
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == task_id)
+        .ok_or_else(|| anyhow!("no task '{}'", task_id))?;
+    let rec = t
+        .last_run
+        .as_ref()
+        .ok_or_else(|| anyhow!("walk it through once first"))?;
     if rec.mode != "walkthrough" || rec.outcome != Outcome::Complete {
         bail!("the last run was not a completed walk-through");
     }
-    t.approved = Some(Approval { fingerprint: t.fingerprint(), at: now_iso(), run_id: rec.run_id.clone() });
+    t.approved = Some(Approval {
+        fingerprint: t.fingerprint(),
+        at: now_iso(),
+        run_id: rec.run_id.clone(),
+    });
     t.enabled = true;
     save(&q)
 }
@@ -859,7 +1002,12 @@ pub struct Status {
 
 fn status_cell() -> &'static Mutex<Status> {
     static S: OnceLock<Mutex<Status>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(Status { phase: "awake".into(), ..Default::default() }))
+    S.get_or_init(|| {
+        Mutex::new(Status {
+            phase: "awake".into(),
+            ..Default::default()
+        })
+    })
 }
 
 pub fn status() -> Status {
@@ -870,12 +1018,18 @@ pub fn status() -> Status {
 
 /// Which approved task, if any, is due `elapsed` minutes into a session.
 /// `finished` maps task id → minutes into the session it ended.
-pub fn next_due<'a>(q: &'a Queue, elapsed: u64, finished: &HashMap<String, u64>) -> Option<&'a Task> {
+pub fn next_due<'a>(
+    q: &'a Queue,
+    elapsed: u64,
+    finished: &HashMap<String, u64>,
+) -> Option<&'a Task> {
     q.tasks
         .iter()
         .filter(|t| t.enabled && t.is_approved() && !finished.contains_key(&t.id))
         .filter(|t| match &t.schedule.after_task {
-            Some(dep) => finished.get(dep).map_or(false, |end| elapsed >= end + t.schedule.gap_minutes),
+            Some(dep) => finished
+                .get(dep)
+                .map_or(false, |end| elapsed >= end + t.schedule.gap_minutes),
             None => elapsed >= t.schedule.after_minutes,
         })
         .min_by_key(|t| t.schedule.after_minutes)
@@ -893,17 +1047,28 @@ pub fn engine() -> Result<()> {
             if session.take().is_some() {
                 info!("night shift: user is back, session closed");
             }
-            *status_cell().lock().unwrap() = Status { phase: if q.enabled { "awake" } else { "off" }.into(), ..Default::default() };
+            *status_cell().lock().unwrap() = Status {
+                phase: if q.enabled { "awake" } else { "off" }.into(),
+                ..Default::default()
+            };
             continue;
         }
 
         // The session clock starts when input stopped, not when we noticed.
         let (start, finished) = session.get_or_insert_with(|| {
-            info!("night shift: idle {} min, session open", idle.as_secs() / 60);
+            info!(
+                "night shift: idle {} min, session open",
+                idle.as_secs() / 60
+            );
             let mut s = status_cell().lock().unwrap();
             s.session_started = Some(now_iso());
             s.finished.clear();
-            (Instant::now().checked_sub(idle).unwrap_or_else(Instant::now), HashMap::new())
+            (
+                Instant::now()
+                    .checked_sub(idle)
+                    .unwrap_or_else(Instant::now),
+                HashMap::new(),
+            )
         });
         let elapsed = start.elapsed().as_secs() / 60;
         let Some(task) = next_due(&q, elapsed, finished).cloned() else {
@@ -927,12 +1092,16 @@ pub fn engine() -> Result<()> {
         let rec = run_task(&q, &task, "night", Arc::clone(&cancel), None);
         let returned = cancel.swap(true, Ordering::Relaxed);
         watcher.join().ok();
-        info!("night shift: {} → {:?}: {}", task.name, rec.outcome, rec.summary);
+        info!(
+            "night shift: {} → {:?}: {}",
+            task.name, rec.outcome, rec.summary
+        );
 
         finished.insert(task.id.clone(), start.elapsed().as_secs() / 60);
         let mut s = status_cell().lock().unwrap();
         s.running = None;
-        s.finished.push(format!("{} · {:?}", task.name, rec.outcome));
+        s.finished
+            .push(format!("{} · {:?}", task.name, rec.outcome));
         if returned {
             drop(s);
             session = None;
@@ -945,7 +1114,11 @@ mod tests {
     use super::*;
 
     fn seen(h: &str) -> Seen {
-        Seen { size: 1, mtime: 1, sha256: h.into() }
+        Seen {
+            size: 1,
+            mtime: 1,
+            sha256: h.into(),
+        }
     }
 
     #[test]
@@ -975,7 +1148,11 @@ mod tests {
 
     fn approved(mut t: Task) -> Task {
         t.enabled = true;
-        t.approved = Some(Approval { fingerprint: t.fingerprint(), at: String::new(), run_id: String::new() });
+        t.approved = Some(Approval {
+            fingerprint: t.fingerprint(),
+            at: String::new(),
+            run_id: String::new(),
+        });
         t
     }
 
@@ -1005,8 +1182,14 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("one.md"), "one").unwrap();
         std::fs::write(src.join("two.md"), "two").unwrap();
-        let q = Queue { output_root: base.join("out").to_string_lossy().into(), ..Queue::empty() };
-        let log = Log { file: Mutex::new(std::fs::File::create(base.join("log")).unwrap()), emit: None };
+        let q = Queue {
+            output_root: base.join("out").to_string_lossy().into(),
+            ..Queue::empty()
+        };
+        let log = Log {
+            file: Mutex::new(std::fs::File::create(base.join("log")).unwrap()),
+            emit: None,
+        };
         let roots = vec![src.to_string_lossy().to_string()];
         let cancel = AtomicBool::new(false);
 
@@ -1016,7 +1199,8 @@ mod tests {
         std::fs::rename(src.join("one.md"), src.join("uno.md")).unwrap();
         std::fs::write(src.join("three.md"), "three").unwrap();
         change_scan(&q, "t", &roots, &["md".into()], &cancel, &log).unwrap();
-        let c: Changes = serde_json::from_slice(&std::fs::read(latest_changes(&q).unwrap()).unwrap()).unwrap();
+        let c: Changes =
+            serde_json::from_slice(&std::fs::read(latest_changes(&q).unwrap()).unwrap()).unwrap();
         assert_eq!(c.moved.len(), 1);
         assert_eq!(c.added.len(), 1);
         assert!(c.deleted.is_empty());

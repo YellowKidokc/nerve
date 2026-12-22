@@ -3,10 +3,12 @@
     windows_subsystem = "windows"
 )]
 
-mod ai;
+mod api;
+use api::{ai, sync_client};
 mod canon;
 mod clipboard;
 mod config;
+mod espanso;
 mod hotkeys;
 mod hotstrings;
 mod idle;
@@ -17,14 +19,15 @@ mod pipeline;
 mod review;
 mod scripts;
 mod selection;
-mod sync_client;
 mod tray;
 mod tts;
 mod tts_engine;
 #[allow(dead_code)]
 mod window_mgmt;
+mod writer;
 
 use anyhow::Result;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -83,10 +86,10 @@ fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
 /// If another process already owns 7860, it is left untouched.
 fn ensure_mission_control_running() {
     use std::net::{SocketAddr, TcpStream};
+    use std::os::windows::process::CommandExt;
     use std::process::Command;
     use std::time::Duration;
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-    use std::os::windows::process::CommandExt;
 
     let address: SocketAddr = "127.0.0.1:7860".parse().expect("static socket address");
     if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
@@ -96,7 +99,10 @@ fn ensure_mission_control_running() {
 
     let Some(script) = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("mission-control").join("mission_control_gui.py")))
+        .and_then(|exe| {
+            exe.parent()
+                .map(|dir| dir.join("mission-control").join("mission_control_gui.py"))
+        })
         .filter(|path| path.exists())
     else {
         error!("Mission Control script is not installed; tray entry will remain available for an externally started service.");
@@ -114,8 +120,169 @@ fn ensure_mission_control_running() {
                 info!("Mission Control started with {}", interpreter);
                 return;
             }
-            Err(e) => error!("Could not start Mission Control with {}: {}", interpreter, e),
+            Err(e) => error!(
+                "Could not start Mission Control with {}: {}",
+                interpreter, e
+            ),
         }
+    }
+}
+
+/// True when something on `address` returns an HTTP response within 3 s.
+fn http_answers(address: &std::net::SocketAddr, probe_path: &str) -> bool {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(address, Duration::from_millis(500))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    if stream
+        .write_all(format!("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", probe_path).as_bytes())
+        .is_err()
+    {
+        return false;
+    }
+    let mut head = [0u8; 12];
+    matches!(stream.read(&mut head), Ok(n) if n >= 5 && head.starts_with(b"HTTP/"))
+}
+
+fn tpsearch_answers(address: &std::net::SocketAddr) -> bool {
+    http_answers(address, "/api/collections")
+}
+
+/// Start `tpsearch serve` (the search panel's backend) on 7878 unless
+/// something already listens there. Looks next to nerve.exe, then on PATH.
+fn ensure_tpsearch_running() {
+    use std::net::{SocketAddr, TcpStream};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::time::Duration;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let address: SocketAddr = "127.0.0.1:7878".parse().expect("static socket address");
+    if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+        // An open port is not enough: a tpsearch that hung at startup kept
+        // 7878 bound while never answering, so both search panels sat blank.
+        if tpsearch_answers(&address) {
+            info!("tpsearch already serving on 127.0.0.1:7878");
+            return;
+        }
+        error!("tpsearch holds 7878 but does not answer; restarting it");
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "tpsearch.exe"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let local = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("tpsearch.exe")))
+        .filter(|path| path.exists());
+    let exe = local.unwrap_or_else(|| "tpsearch.exe".into());
+    let mut cmd = Command::new(&exe);
+    cmd.args(["serve", "--port", "7878"]);
+    // Pin where tpsearch finds its settings and indexes. Launched at login,
+    // the server has come up reporting every collection "not indexed" while
+    // a 45 GB index sat in the default folder, so the search panel answered
+    // every query with "none of the selected collections are indexed yet".
+    if std::env::var_os("TPSEARCH_CONFIG").is_none() {
+        if let Some(dir) = dirs::config_dir() {
+            cmd.env("TPSEARCH_CONFIG", dir.join("tpsearch").join("config.toml"));
+        }
+    }
+    if std::env::var_os("TPSEARCH_DATA").is_none() {
+        if let Some(dir) = dirs::data_local_dir() {
+            cmd.env("TPSEARCH_DATA", dir.join("tpsearch"));
+        }
+    }
+    match cmd
+        // No console under CREATE_NO_WINDOW: tpsearch's startup println would fail.
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+    {
+        Ok(_) => {
+            info!("tpsearch serve started ({})", exe.display());
+            // Give it a moment so a panel opened right now finds it listening.
+            for _ in 0..20 {
+                if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        Err(e) => error!("Could not start tpsearch ({}): {}", exe.display(), e),
+    }
+}
+
+/// Start the River FIS Desktop Organizer (David-OSv3 apps/desktop-organizer)
+/// on 8420 unless something already answers there. The FIS Search panel shows
+/// the organizer's Search Everything page, so opening the panel must not
+/// depend on David having run START.bat first.
+fn ensure_riverfis_running() {
+    use std::net::{SocketAddr, TcpStream};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::time::Duration;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let address: SocketAddr = "127.0.0.1:8420".parse().expect("static socket address");
+    if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+        if http_answers(&address, "/api/search-stats") {
+            info!("River FIS organizer already serving on 127.0.0.1:8420");
+            return;
+        }
+        error!("port 8420 is occupied but the organizer does not answer; restarting it");
+        // Kill only python processes running the organizer server — never a
+        // blanket taskkill on python.exe.
+        let _ = Command::new("powershell")
+            .args([
+                "-NoProfile", "-NonInteractive", "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | \
+                 Where-Object { $_.CommandLine -like '*src.server*' } | \
+                 ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Prefer the David-OSv3 repo venv; fall back to python on PATH.
+    let app_dir = Path::new(r"D:\GitHub\David-OSv3\apps\desktop-organizer");
+    let venv_py = Path::new(r"D:\GitHub\David-OSv3\.venv\Scripts\python.exe");
+    let exe: std::ffi::OsString = if venv_py.exists() {
+        venv_py.as_os_str().to_os_string()
+    } else {
+        "python".into()
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.args(["-m", "src.server", "--port", "8420", "--no-browser"])
+        .current_dir(app_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0);
+    match cmd.spawn() {
+        Ok(_) => {
+            info!("River FIS organizer started on 127.0.0.1:8420");
+            for _ in 0..30 {
+                if http_answers(&address, "/api/search-stats") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        Err(e) => error!("Could not start River FIS organizer: {}", e),
     }
 }
 
@@ -172,6 +339,8 @@ fn main() -> Result<()> {
     let cfg = config::Config::load()?;
     let cfg = Arc::new(Mutex::new(cfg));
     ensure_mission_control_running();
+    ensure_tpsearch_running();
+    ensure_riverfis_running();
     {
         let cfg_lock = cfg.lock().unwrap();
         clipboard::refresh_slots_from_config(&cfg_lock);
@@ -285,7 +454,11 @@ fn main() -> Result<()> {
     let hotkey_proxy = proxy.clone();
     std::thread::spawn(move || loop {
         if let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().recv() {
-            let _ = hotkey_proxy.send_event(AppEvent::HotkeyTriggered(event.id()));
+            // A shortcut is one action. Forwarding the release as well starts
+            // a second capture while the first correction is still running.
+            if event.state() == global_hotkey::HotKeyState::Pressed {
+                let _ = hotkey_proxy.send_event(AppEvent::HotkeyTriggered(event.id()));
+            }
         }
     });
 
@@ -351,6 +524,12 @@ fn main() -> Result<()> {
                 }
 
                 AppEvent::TogglePanel(name) => {
+                    if name == "search" || name == "corpus" {
+                        ensure_tpsearch_running();
+                    }
+                    if name == "fis" {
+                        ensure_riverfis_running();
+                    }
                     panel_mgr.toggle(&name, event_loop, &cfg);
                 }
 
@@ -378,6 +557,7 @@ fn main() -> Result<()> {
                 AppEvent::HotkeyTriggered(id) => {
                     let cfg_lock = cfg.lock().unwrap();
                     if let Some(action) = cfg_lock.hotkey_action(id) {
+                        info!("Hotkey action: {}", action);
                         match action.as_str() {
                             "toggle_clipboard" => {
                                 let _ = proxy.send_event(AppEvent::TogglePanel("clipboard".into()));
@@ -393,6 +573,12 @@ fn main() -> Result<()> {
                             }
                             "toggle_research" => {
                                 let _ = proxy.send_event(AppEvent::TogglePanel("research".into()));
+                            }
+                            "toggle_search" => {
+                                let _ = proxy.send_event(AppEvent::TogglePanel("search".into()));
+                            }
+                            "toggle_corpus" => {
+                                let _ = proxy.send_event(AppEvent::TogglePanel("corpus".into()));
                             }
                             "toggle_shortcuts" => {
                                 let _ = proxy.send_event(AppEvent::TogglePanel("shortcuts".into()));
@@ -424,6 +610,11 @@ fn main() -> Result<()> {
                                     }
                                 });
                             }
+                            // Fix the selection (or the whole field) with AI
+                            // and show the result in the writer popup.
+                            "writer_fix" => spawn_writer_fix(&proxy, &cfg),
+                            // Ctrl+Space: fix the whole field in place, no popup.
+                            "writer_quick" => spawn_writer_quick(&proxy, &cfg),
                             "tts_stop" => tts::stop(),
                             "tts_pause" => tts::pause_toggle(),
                             "paste_slot_1" => clipboard::paste_slot(0),
@@ -643,22 +834,20 @@ fn run_selection_action(
             std::thread::spawn(move || {
                 let (provider, workflow) = {
                     let c = cfg.lock().unwrap();
-                    let workflow = c
-                        .ai
-                        .workflows
-                        .iter()
-                        .find(|w| w.name == workflow_name)
-                        .cloned();
+                    let workflow =
+                        c.ai.workflows
+                            .iter()
+                            .find(|w| w.name == workflow_name)
+                            .cloned();
                     let provider_name = workflow
                         .as_ref()
                         .map(|w| w.provider.clone())
                         .unwrap_or_else(|| c.ai.default_provider.clone());
-                    let provider = c
-                        .ai
-                        .providers
-                        .iter()
-                        .find(|p| p.name == provider_name || p.provider_type == provider_name)
-                        .cloned();
+                    let provider =
+                        c.ai.providers
+                            .iter()
+                            .find(|p| p.name == provider_name || p.provider_type == provider_name)
+                            .cloned();
                     (provider, workflow)
                 };
 
@@ -820,7 +1009,11 @@ fn handle_review_ipc(
             let ids: Vec<String> = msg
                 .get("ids")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
 
             match review::accept_to_candidate(&root, &ids) {
@@ -831,8 +1024,7 @@ fn handle_review_ipc(
                         result.refused.len()
                     );
                     let json = serde_json::to_string(&result).unwrap_or_else(|_| "{}".into());
-                    panel_mgr
-                        .evaluate_script("review", &format!("window.acceptResult({})", json));
+                    panel_mgr.evaluate_script("review", &format!("window.acceptResult({})", json));
                 }
                 // A failure here is shown in the panel rather than only logged:
                 // the user is looking at the queue, not the log.
@@ -842,10 +1034,8 @@ fn handle_review_ipc(
                         "accepted": [],
                         "refused": [["batch", e.to_string()]],
                     });
-                    panel_mgr.evaluate_script(
-                        "review",
-                        &format!("window.acceptResult({})", payload),
-                    );
+                    panel_mgr
+                        .evaluate_script("review", &format!("window.acceptResult({})", payload));
                 }
             }
             true
@@ -1004,32 +1194,80 @@ fn handle_ipc(
             let cfg_lock = cfg.lock().unwrap();
             let mut items: Vec<serde_json::Value> = Vec::new();
             for hk in &cfg_lock.hotkeys {
+                let (editor_action, editor_output) =
+                    if let Some(value) = hk.action.strip_prefix("send_text:") {
+                        ("send_text", value)
+                    } else if let Some(value) = hk.action.strip_prefix("run_command:") {
+                        ("run_command", value)
+                    } else if hk.action == "tts_read_selection" {
+                        ("tts_read_selection", "")
+                    } else {
+                        ("open_panel", hk.action.as_str())
+                    };
+                let requirement =
+                    if hk.action == "tts_read_selection" || hk.action.starts_with("selection_") {
+                        "Selection required"
+                    } else if hk.action == "writer_fix" || hk.action == "writer_quick" {
+                        "Selection or current field"
+                    } else {
+                        "No selection required"
+                    };
                 items.push(serde_json::json!({
                     "type": "hotkey",
                     "trigger": hk.keys,
-                    "action": hk.action,
-                    "output": hk.action,
-                    "description": ""
+                    "action": editor_action,
+                    "output": editor_output,
+                    "description": "",
+                    "status": hotkeys::registration_status(&hk.keys),
+                    "requirement": requirement
                 }));
             }
-            for hs in &cfg_lock.hotstrings {
-                items.push(serde_json::json!({
-                    "type": "hotstring",
-                    "trigger": hs.trigger,
-                    "output": hs.expansion,
-                    "description": hs.description
-                }));
-            }
-            for prompt in &cfg_lock.prompts {
-                items.push(serde_json::json!({
-                    "type": "prompt",
-                    "trigger": format!("/{}", prompt.name),
-                    "output": prompt.template,
-                    "description": prompt.shortcut.clone().unwrap_or_default()
-                }));
+            if espanso::available() {
+                match espanso::load() {
+                    Ok(matches) => {
+                        for entry in matches {
+                            items.push(serde_json::json!({
+                                "type": if entry.trigger.starts_with('/') { "prompt" } else { "hotstring" },
+                                "trigger": entry.trigger,
+                                "output": entry.replace,
+                                "description": "",
+                                "word": entry.word,
+                                "engine": "espanso"
+                            }));
+                        }
+                    }
+                    Err(e) => error!("Could not load Espanso matches: {}", e),
+                }
+            } else {
+                for hs in &cfg_lock.hotstrings {
+                    items.push(serde_json::json!({
+                        "type": "hotstring",
+                        "trigger": hs.trigger,
+                        "output": hs.expansion,
+                        "description": hs.description,
+                        "engine": "nerve"
+                    }));
+                }
+                for prompt in &cfg_lock.prompts {
+                    items.push(serde_json::json!({
+                        "type": "prompt",
+                        "trigger": format!("/{}", prompt.name),
+                        "output": prompt.template,
+                        "description": prompt.shortcut.clone().unwrap_or_default(),
+                        "engine": "nerve"
+                    }));
+                }
             }
             if let Ok(json) = serde_json::to_string(&items) {
-                let script = format!("items = {}; renderLibrary();", json);
+                let engine = if espanso::available() {
+                    "Espanso connected"
+                } else {
+                    "Nerve fallback engine"
+                };
+                let script = format!(
+                    "items = {}; renderLibrary(); document.getElementById('engineStatus').textContent = 'Text engine: {}';",
+                    json, engine
+                );
                 panel_mgr.evaluate_script(panel, &script);
             }
         }
@@ -1040,11 +1278,20 @@ fn handle_ipc(
                 let mut new_hotkeys = Vec::new();
                 let mut new_hotstrings = Vec::new();
                 let mut new_prompts = Vec::new();
+                let mut espanso_matches = Vec::new();
 
                 for it in items {
                     let it_type = it.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    let desc = it.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let output = it.get("output").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let desc = it
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let output = it
+                        .get("output")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
 
                     if it_type == "hotkey" {
                         let trigger = it.get("trigger").and_then(|v| v.as_str()).unwrap_or("");
@@ -1053,6 +1300,8 @@ fn handle_ipc(
                             format!("send_text:{}", output)
                         } else if action == "run_command" {
                             format!("run_command:{}", output)
+                        } else if action == "open_panel" {
+                            output
                         } else if !action.is_empty() {
                             action.to_string()
                         } else {
@@ -1069,29 +1318,47 @@ fn handle_ipc(
                     } else if it_type == "hotstring" {
                         let trigger = it.get("trigger").and_then(|v| v.as_str()).unwrap_or("");
                         if !trigger.is_empty() {
-                            new_hotstrings.push(config::Hotstring {
-                                trigger: trigger.to_string(),
-                                description: desc,
-                                expansion: output,
-                                replace_trigger: true,
-                            });
+                            if espanso::available() {
+                                espanso_matches.push(espanso::EspansoMatch {
+                                    trigger: trigger.to_string(),
+                                    replace: output,
+                                    word: it.get("word").and_then(|v| v.as_bool()).unwrap_or(false),
+                                });
+                            } else {
+                                new_hotstrings.push(config::Hotstring {
+                                    trigger: trigger.to_string(),
+                                    description: desc,
+                                    expansion: output,
+                                    replace_trigger: true,
+                                });
+                            }
                         }
                     } else if it_type == "prompt" {
-                        let name = it.get("trigger")
+                        let raw_trigger = it
+                            .get("trigger")
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
-                            .trim()
+                            .trim();
+                        let name = raw_trigger
                             .trim_start_matches('/')
                             .trim()
                             .to_ascii_lowercase();
                         if !name.is_empty() && !output.is_empty() {
-                            new_prompts.push(config::Prompt {
-                                name,
-                                template: output,
-                                shortcut: if desc.is_empty() { None } else { Some(desc) },
-                                replace: true,
-                                popup: false,
-                            });
+                            if espanso::available() {
+                                espanso_matches.push(espanso::EspansoMatch {
+                                    trigger: format!("/{}", name),
+                                    replace: output,
+                                    word: it.get("word").and_then(|v| v.as_bool()).unwrap_or(false),
+                                });
+                            } else {
+                                new_prompts.push(config::Prompt {
+                                    name,
+                                    template: output,
+                                    shortcut: if desc.is_empty() { None } else { Some(desc) },
+                                    replace: true,
+                                    popup: false,
+                                });
+                            }
                         }
                     }
                 }
@@ -1099,13 +1366,28 @@ fn handle_ipc(
                 if !new_hotkeys.is_empty() {
                     cfg_lock.hotkeys = new_hotkeys;
                 }
-                cfg_lock.hotstrings = new_hotstrings;
-                cfg_lock.prompts = new_prompts;
+                if espanso::available() {
+                    if let Err(e) = espanso::save(&espanso_matches) {
+                        error!("Could not save Espanso matches: {}", e);
+                    }
+                    // Espanso owns expansion when present. Keeping these empty
+                    // prevents both engines from firing for the same trigger.
+                    cfg_lock.hotstrings.clear();
+                    cfg_lock.prompts.clear();
+                } else {
+                    cfg_lock.hotstrings = new_hotstrings;
+                    cfg_lock.prompts = new_prompts;
+                }
 
                 if let Err(e) = cfg_lock.save() {
                     error!("Failed to save shortcuts: {}", e);
                 } else {
-                    info!("Shortcuts saved via IPC ({} hotkeys, {} hotstrings, {} slash prompts)", cfg_lock.hotkeys.len(), cfg_lock.hotstrings.len(), cfg_lock.prompts.len());
+                    info!(
+                        "Shortcuts saved via IPC ({} hotkeys, {} hotstrings, {} slash prompts)",
+                        cfg_lock.hotkeys.len(),
+                        cfg_lock.hotstrings.len(),
+                        cfg_lock.prompts.len()
+                    );
                 }
                 drop(cfg_lock);
 
@@ -1155,9 +1437,21 @@ fn handle_ipc(
         }
 
         "speak_text" => {
-            let text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let voice = msg.get("voice").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let engine = msg.get("engine").and_then(|v| v.as_str()).unwrap_or("sapi").to_string();
+            let text = msg
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let voice = msg
+                .get("voice")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let engine = msg
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .unwrap_or("sapi")
+                .to_string();
             let speed = msg.get("speed").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
             let volume = msg.get("volume").and_then(|v| v.as_u64()).unwrap_or(100) as u32;
             std::thread::spawn(move || {
@@ -1171,9 +1465,21 @@ fn handle_ipc(
         }
 
         "tts_download" => {
-            let text = msg.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let voice = msg.get("voice").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let engine = msg.get("engine").and_then(|v| v.as_str()).unwrap_or("sapi").to_string();
+            let text = msg
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let voice = msg
+                .get("voice")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let engine = msg
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .unwrap_or("sapi")
+                .to_string();
             let speed = msg.get("speed").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
             let volume = msg.get("volume").and_then(|v| v.as_u64()).unwrap_or(100) as u32;
             std::thread::spawn(move || {
@@ -1279,9 +1585,9 @@ fn handle_ipc(
                         .providers
                         .iter()
                         .find(|p| p.provider_type == provider_type);
-                    let workflow = workflow_name.as_ref().and_then(|name| {
-                        cfg_lock.ai.workflows.iter().find(|w| w.name == *name)
-                    });
+                    let workflow = workflow_name
+                        .as_ref()
+                        .and_then(|name| cfg_lock.ai.workflows.iter().find(|w| w.name == *name));
 
                     let provider = match provider {
                         Some(p) => p.clone(),
@@ -1309,8 +1615,7 @@ fn handle_ipc(
                         Ok(response) => {
                             let escaped = serde_json::to_string(&response).unwrap();
                             let req_escaped = serde_json::to_string(&request_id).unwrap();
-                            let script =
-                                format!("onAiResponse({}, {});", req_escaped, escaped);
+                            let script = format!("onAiResponse({}, {});", req_escaped, escaped);
                             let _ = proxy_clone.send_event(AppEvent::IpcMessage {
                                 panel: panel_name,
                                 body: serde_json::json!({
@@ -1324,8 +1629,7 @@ fn handle_ipc(
                             let err_msg = format!("{}", e);
                             let req_escaped = serde_json::to_string(&request_id).unwrap();
                             let err_escaped = serde_json::to_string(&err_msg).unwrap();
-                            let script =
-                                format!("onAiError({}, {});", req_escaped, err_escaped);
+                            let script = format!("onAiError({}, {});", req_escaped, err_escaped);
                             let _ = proxy_clone.send_event(AppEvent::IpcMessage {
                                 panel: panel_name,
                                 body: serde_json::json!({
@@ -1349,8 +1653,16 @@ fn handle_ipc(
                         Some(config::AiProvider {
                             name: p.get("name")?.as_str()?.into(),
                             provider_type: p.get("provider_type")?.as_str()?.into(),
-                            api_key: p.get("api_key").and_then(|v| v.as_str()).unwrap_or("").into(),
-                            endpoint: p.get("endpoint").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            api_key: p
+                                .get("api_key")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .into(),
+                            endpoint: p
+                                .get("endpoint")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .into(),
                             model: p.get("model").and_then(|v| v.as_str()).unwrap_or("").into(),
                             enabled: p.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
                         })
@@ -1394,10 +1706,8 @@ fn handle_ipc(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .into(),
-                            max_tokens: w
-                                .get("max_tokens")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(4096) as u32,
+                            max_tokens: w.get("max_tokens").and_then(|v| v.as_u64()).unwrap_or(4096)
+                                as u32,
                             temperature: w
                                 .get("temperature")
                                 .and_then(|v| v.as_f64())
@@ -1623,6 +1933,8 @@ fn handle_ipc(
         t if t.starts_with("pipeline_") => handle_pipeline_ipc(panel_mgr, cfg, panel, t, &msg),
 
         // Night Shift (system/night-shift.html)
+        t if t.starts_with("writer_") => handle_writer_ipc(panel_mgr, cfg, t, &msg),
+
         t if t.starts_with("nightshift_") => handle_night_shift_ipc(panel_mgr, panel, t, &msg),
 
         // Internal: evaluate script from async callback
@@ -1649,7 +1961,12 @@ fn handle_pipeline_ipc(
     msg: &serde_json::Value,
 ) {
     let pipe_cfg = cfg.lock().unwrap().pipeline.clone();
-    let field = |k: &str| msg.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let field = |k: &str| {
+        msg.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
     let request_id = field("request_id");
     let proxy = panel_mgr.proxy().clone();
     let panel_name = panel.to_string();
@@ -1691,12 +2008,18 @@ fn handle_pipeline_ipc(
             });
         }
         "pipeline_run" => {
-            let r = pipeline::start(&pipe_cfg, &field("button"), &field("run_id"), Arc::clone(&emit))
-                .map(|_| serde_json::json!({ "run_id": field("run_id") }));
+            let r = pipeline::start(
+                &pipe_cfg,
+                &field("button"),
+                &field("run_id"),
+                Arc::clone(&emit),
+            )
+            .map(|_| serde_json::json!({ "run_id": field("run_id") }));
             reply(done(r));
         }
         "pipeline_answer" => {
-            let r = pipeline::answer(&field("run_id"), &field("text")).map(|_| serde_json::json!({}));
+            let r =
+                pipeline::answer(&field("run_id"), &field("text")).map(|_| serde_json::json!({}));
             reply(done(r));
         }
         "pipeline_stop" => {
@@ -1720,7 +2043,8 @@ fn handle_pipeline_ipc(
         }
         "pipeline_ledger_add" => {
             let entry = msg.get("entry").cloned().unwrap_or(serde_json::Value::Null);
-            let r = pipeline::ledger_append(&pipe_cfg, &field("root"), &entry).map(|_| serde_json::json!({}));
+            let r = pipeline::ledger_append(&pipe_cfg, &field("root"), &entry)
+                .map(|_| serde_json::json!({}));
             reply(done(r));
         }
         "pipeline_open" => {
@@ -1733,6 +2057,161 @@ fn handle_pipeline_ipc(
     }
 }
 
+/// Capture text for the writer, open its popup, then run the AI request.
+/// Capture blocks on clipboard round trips, so all of it runs off the event loop.
+fn spawn_writer_fix(
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    cfg: &Arc<Mutex<config::Config>>,
+) {
+    let proxy = proxy.clone();
+    let cfg = Arc::clone(cfg);
+    std::thread::spawn(move || {
+        let snapshot = { cfg.lock().unwrap().clone() };
+        if !writer::capture(&snapshot) {
+            return;
+        }
+        let _ = proxy.send_event(AppEvent::OpenPanel("writer".into()));
+        push_writer_state(&proxy, &snapshot);
+        run_writer(proxy, snapshot);
+    });
+}
+
+/// Select the whole field, fix it and paste it straight back. Never opens
+/// the popup: if the fix fails, the field is left as it was and the reason
+/// (and any result) waits in the Alt+Space popup.
+fn spawn_writer_quick(
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    cfg: &Arc<Mutex<config::Config>>,
+) {
+    let proxy = proxy.clone();
+    let cfg = Arc::clone(cfg);
+    std::thread::spawn(move || {
+        let snapshot = { cfg.lock().unwrap().clone() };
+        if !writer::capture_all(&snapshot) {
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(writer::run(&snapshot));
+        if !writer::finish_quick() {
+            push_writer_state(&proxy, &snapshot);
+        }
+    });
+}
+
+/// Run the writer's AI request on the current thread and push the outcome.
+fn run_writer(proxy: tao::event_loop::EventLoopProxy<AppEvent>, cfg: config::Config) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(writer::run(&cfg));
+    push_writer_state(&proxy, &cfg);
+}
+
+/// Send the writer state, remembered rules and provider names to its popup.
+fn push_writer_state(proxy: &tao::event_loop::EventLoopProxy<AppEvent>, cfg: &config::Config) {
+    let providers: Vec<&str> = cfg
+        .ai
+        .providers
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| p.name.as_str())
+        .collect();
+    let payload = serde_json::json!({
+        "state": writer::snapshot(),
+        "rules": cfg.writer.rules,
+        "provider": cfg.writer.provider,
+        "providers": providers,
+    });
+    let _ = proxy.send_event(AppEvent::IpcMessage {
+        panel: "writer".into(),
+        body: serde_json::json!({ "type": "_eval", "script": format!("onWriter({});", payload) })
+            .to_string(),
+    });
+}
+
+/// Writer popup messages. Every reply is a full `onWriter(payload)` refresh.
+fn handle_writer_ipc(
+    panel_mgr: &mut panels::PanelManager,
+    cfg: &Arc<Mutex<config::Config>>,
+    msg_type: &str,
+    msg: &serde_json::Value,
+) {
+    let proxy = panel_mgr.proxy().clone();
+    let field = |k: &str| {
+        msg.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let save = |cfg_lock: &config::Config| {
+        if let Err(e) = cfg_lock.save() {
+            error!("writer: config save failed: {}", e);
+        }
+    };
+
+    match msg_type {
+        "writer_get" => push_writer_state(&proxy, &cfg.lock().unwrap()),
+        "writer_drag" => panel_mgr.drag("writer"),
+        "writer_accept" => {
+            panel_mgr.hide("writer");
+            let text = field("text");
+            std::thread::spawn(move || writer::accept(&text));
+        }
+        "writer_cancel" => {
+            panel_mgr.hide("writer");
+            writer::cancel();
+        }
+        // { note, remember }: retry with the note; optionally keep it as a rule.
+        "writer_redo" => {
+            let note = field("note");
+            let remember = msg
+                .get("remember")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let snapshot = {
+                let mut cfg_lock = cfg.lock().unwrap();
+                if remember && !note.trim().is_empty() {
+                    cfg_lock.writer.rules.push(note.trim().to_string());
+                    save(&cfg_lock);
+                }
+                cfg_lock.clone()
+            };
+            if writer::add_note(&note) {
+                push_writer_state(&proxy, &snapshot);
+                std::thread::spawn(move || run_writer(proxy, snapshot));
+            }
+        }
+        "writer_save_rules" => {
+            let rules: Vec<String> = msg
+                .get("rules")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| r.as_str())
+                        .map(|r| r.trim().to_string())
+                        .filter(|r| !r.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut cfg_lock = cfg.lock().unwrap();
+            cfg_lock.writer.rules = rules;
+            save(&cfg_lock);
+            push_writer_state(&proxy, &cfg_lock);
+        }
+        "writer_set_provider" => {
+            let mut cfg_lock = cfg.lock().unwrap();
+            cfg_lock.writer.provider = field("provider");
+            save(&cfg_lock);
+            push_writer_state(&proxy, &cfg_lock);
+        }
+        other => info!("Unknown writer message: '{}'", other),
+    }
+}
+
 /// Night Shift messages. Replies are `onNightShift(kind, request_id, payload)`
 /// with `{ ok, ... }`; walk-through output streams as `nsOutput(task_id, text)`
 /// and ends with `nsExit(task_id, record)`.
@@ -1742,8 +2221,16 @@ fn handle_night_shift_ipc(
     msg_type: &str,
     msg: &serde_json::Value,
 ) {
-    let request_id = msg.get("request_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let task_id = msg.get("task_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let request_id = msg
+        .get("request_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let task_id = msg
+        .get("task_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let proxy = panel_mgr.proxy().clone();
     let panel_name = panel.to_string();
     let eval = Arc::new(move |script: String| {
@@ -1754,11 +2241,17 @@ fn handle_night_shift_ipc(
     });
     let js = |s: &str| serde_json::to_string(s).unwrap();
     let reply = |r: anyhow::Result<serde_json::Value>| {
-        let mut v = r.unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": format!("{:#}", e) }));
+        let mut v =
+            r.unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": format!("{:#}", e) }));
         if v.get("ok").is_none() {
             v["ok"] = serde_json::json!(true);
         }
-        eval(format!("onNightShift({}, {}, {});", js(msg_type), js(&request_id), v));
+        eval(format!(
+            "onNightShift({}, {}, {});",
+            js(msg_type),
+            js(&request_id),
+            v
+        ));
     };
 
     match msg_type {
@@ -1768,10 +2261,12 @@ fn handle_night_shift_ipc(
             "queue_path": night_shift::queue_path(),
         }))),
         "nightshift_save" => reply(
-            serde_json::from_value::<night_shift::Queue>(msg.get("queue").cloned().unwrap_or_default())
-                .map_err(anyhow::Error::from)
-                .and_then(night_shift::save_from_panel)
-                .map(|_| serde_json::json!({})),
+            serde_json::from_value::<night_shift::Queue>(
+                msg.get("queue").cloned().unwrap_or_default(),
+            )
+            .map_err(anyhow::Error::from)
+            .and_then(night_shift::save_from_panel)
+            .map(|_| serde_json::json!({})),
         ),
         "nightshift_walk" => {
             let out = Arc::clone(&eval);
@@ -1781,7 +2276,11 @@ fn handle_night_shift_ipc(
             let exit = Arc::clone(&eval);
             let id = task_id.clone();
             let done = Box::new(move |rec: night_shift::RunRecord| {
-                exit(format!("nsExit({}, {});", js(&id), serde_json::to_string(&rec).unwrap()));
+                exit(format!(
+                    "nsExit({}, {});",
+                    js(&id),
+                    serde_json::to_string(&rec).unwrap()
+                ));
             });
             reply(night_shift::walk_through(&task_id, emit, done).map(|_| serde_json::json!({})));
         }
@@ -1789,7 +2288,9 @@ fn handle_night_shift_ipc(
             night_shift::stop_walk(&task_id);
             reply(Ok(serde_json::json!({})));
         }
-        "nightshift_approve" => reply(night_shift::approve(&task_id).map(|_| serde_json::json!({}))),
+        "nightshift_approve" => {
+            reply(night_shift::approve(&task_id).map(|_| serde_json::json!({})))
+        }
         "nightshift_read_log" => {
             let path = msg.get("path").and_then(|v| v.as_str()).unwrap_or("");
             let r = if path.ends_with(".log") && path.contains("night_shift") {

@@ -184,6 +184,14 @@ impl Default for AiConfig {
                     enabled: true,
                 },
                 AiProvider {
+                    name: "DeepSeek".into(),
+                    provider_type: "openai".into(),
+                    api_key: String::new(),
+                    endpoint: "https://api.deepseek.com/chat/completions".into(),
+                    model: "deepseek-chat".into(),
+                    enabled: true,
+                },
+                AiProvider {
                     name: "Ollama Desktop".into(),
                     provider_type: "ollama".into(),
                     api_key: String::new(),
@@ -552,7 +560,6 @@ fn default_selection_rules() -> Vec<SelectionRule> {
     ]
 }
 
-
 /// Idle Canon Worker settings.
 ///
 /// Every field here is a *bound*, not a capability. The worker's authority
@@ -635,7 +642,6 @@ impl Default for IdleWorkerConfig {
     }
 }
 
-
 /// Stratum integration. Stratum's `04_config/actions.json` remains the single
 /// source of truth for which actions exist; Nerve reads it at runtime rather
 /// than duplicating the catalogue here.
@@ -702,6 +708,75 @@ impl Default for PipelineConfig {
     }
 }
 
+/// Select-and-fix writing assistant (the `writer_fix` hotkey).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WriterConfig {
+    /// AI provider to call, by name (falls back to matching provider_type).
+    #[serde(default = "default_writer_provider")]
+    pub provider: String,
+    /// Optional model override; empty uses the provider's own model.
+    #[serde(default)]
+    pub model: String,
+    /// Base instruction. Remembered rules are appended beneath it.
+    #[serde(default = "default_writer_prompt")]
+    pub system_prompt: String,
+    /// Standing corrections the user has told the writer to always follow.
+    #[serde(default = "default_writer_rules")]
+    pub rules: Vec<String>,
+    /// With nothing selected, select the whole field (Ctrl+A) and fix that.
+    #[serde(default = "default_true")]
+    pub select_all_when_empty: bool,
+    #[serde(default = "default_writer_temperature")]
+    pub temperature: f64,
+}
+
+fn default_writer_provider() -> String {
+    "OpenAI".into()
+}
+/// The prompt shipped before the writer learned to restructure sentences;
+/// a saved config still holding it is upgraded to the current default.
+pub const OLD_WRITER_PROMPT: &str = "You are a copy editor. Fix spelling, grammar, punctuation and obvious \
+     dictation errors in the user's text. Keep the author's voice, meaning, \
+     length and formatting. Keep every specific detail exactly as written: \
+     names, places, addresses, numbers, dates and links. Do not add, remove \
+     or summarize content. Reply with the corrected text only, with no \
+     quotes, preamble or commentary.";
+
+pub fn default_writer_prompt() -> String {
+    "You are the author's editor. The text was dictated by voice, so it may \
+     ramble, run on, repeat itself, use filler words (um, uh, like, you know) \
+     or say things in reverse order. Rewrite it into the clearest version of \
+     what the author means: fix spelling, grammar and punctuation, split \
+     run-on sentences, put ideas in a sensible order and drop filler and \
+     false starts. Keep the author's meaning, voice and every point they \
+     make. Do not add facts, opinions or content they did not say, and do \
+     not summarize. Keep every specific detail exactly as written: names, \
+     places, addresses, numbers and dates. Tokens like \u{27E6}KEEP1\u{27E7} stand for \
+     file paths or links: copy each one through exactly, once, unchanged. \
+     Reply with the rewritten text only, with no quotes, preamble or \
+     commentary."
+        .into()
+}
+fn default_writer_rules() -> Vec<String> {
+    vec!["Never remove or alter a location, place name or address.".into()]
+}
+fn default_writer_temperature() -> f64 {
+    0.2
+}
+
+impl Default for WriterConfig {
+    fn default() -> Self {
+        Self {
+            provider: default_writer_provider(),
+            model: String::new(),
+            system_prompt: default_writer_prompt(),
+            rules: default_writer_rules(),
+            select_all_when_empty: true,
+            temperature: default_writer_temperature(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_api_url")]
@@ -744,6 +819,9 @@ pub struct Config {
 
     #[serde(default)]
     pub idle_worker: IdleWorkerConfig,
+
+    #[serde(default)]
+    pub writer: WriterConfig,
 
     /// Runtime: hotkey ID → action name mapping (not persisted)
     #[serde(skip)]
@@ -812,6 +890,18 @@ fn default_hotkeys() -> Vec<HotkeyBinding> {
             action: "toggle_night-shift".into(),
             runtime_id: None,
         },
+        // Ctrl+Space fixes the field in place; Ctrl+Alt+Space opens the
+        // review popup (instructions, redo, provider choice).
+        HotkeyBinding {
+            keys: "Ctrl+Space".into(),
+            action: "writer_quick".into(),
+            runtime_id: None,
+        },
+        HotkeyBinding {
+            keys: "Alt+Space".into(),
+            action: "writer_fix".into(),
+            runtime_id: None,
+        },
         HotkeyBinding {
             keys: "Ctrl+Alt+J".into(),
             action: "selection_toolbar".into(),
@@ -835,6 +925,21 @@ fn default_hotkeys() -> Vec<HotkeyBinding> {
         HotkeyBinding {
             keys: "Ctrl+Alt+N".into(),
             action: "toggle_reconciliation".into(),
+            runtime_id: None,
+        },
+        HotkeyBinding {
+            keys: "Ctrl+Alt+Y".into(),
+            action: "toggle_corpus".into(),
+            runtime_id: None,
+        },
+        HotkeyBinding {
+            keys: "Ctrl+Alt+K".into(),
+            action: "toggle_search".into(),
+            runtime_id: None,
+        },
+        HotkeyBinding {
+            keys: "Ctrl+Alt+F".into(),
+            action: "toggle_fis".into(),
             runtime_id: None,
         },
         HotkeyBinding {
@@ -1056,6 +1161,50 @@ fn default_panels() -> Vec<PanelDef> {
             open_at_startup: false,
         },
         PanelDef {
+            // tpsearch serve (Rust-Search- repo); started by ensure_tpsearch_running.
+            name: "search".into(),
+            title: "Search".into(),
+            url: "http://127.0.0.1:7878/".into(),
+            width: 1300,
+            height: 900,
+            x: None,
+            y: None,
+            always_on_top: false,
+            decorations: true,
+            follow_cursor: false,
+            open_at_startup: false,
+        },
+        PanelDef {
+            name: "corpus".into(),
+            title: "YouTube Apologetics Corpus Search".into(),
+            // tpsearch serve, opened on its YouTube / Transcripts tab.
+            url: "http://127.0.0.1:7878/#mode=youtube".into(),
+            width: 1400,
+            height: 920,
+            x: None,
+            y: None,
+            always_on_top: false,
+            decorations: true,
+            follow_cursor: false,
+            open_at_startup: false,
+        },
+        PanelDef {
+            // River FIS Desktop Organizer (David-OSv3 apps/desktop-organizer);
+            // started by ensure_riverfis_running. Same Search Everything page
+            // as the organizer app on port 8420 — one engine, two places.
+            name: "fis".into(),
+            title: "FIS Search".into(),
+            url: "http://127.0.0.1:8420/search".into(),
+            width: 1300,
+            height: 900,
+            x: None,
+            y: None,
+            always_on_top: false,
+            decorations: true,
+            follow_cursor: false,
+            open_at_startup: false,
+        },
+        PanelDef {
             name: "reconciliation".into(),
             title: "Classification Reconciliation".into(),
             url: to_url("atoms/reconciliation.html"),
@@ -1150,6 +1299,20 @@ fn default_panels() -> Vec<PanelDef> {
             follow_cursor: false,
             open_at_startup: false,
         },
+        // Writer popup: the corrected text, accept/redo, and the feedback box.
+        PanelDef {
+            name: "writer".into(),
+            title: "Nerve Writer".into(),
+            url: to_url("system/writer.html"),
+            width: 560,
+            height: 440,
+            x: None,
+            y: None,
+            always_on_top: true,
+            decorations: false,
+            follow_cursor: true,
+            open_at_startup: false,
+        },
         PanelDef {
             name: "night-shift".into(),
             title: "Night Shift".into(),
@@ -1198,6 +1361,7 @@ impl Default for Config {
             scripts: ScriptsConfig::default(),
             pipeline: PipelineConfig::default(),
             idle_worker: IdleWorkerConfig::default(),
+            writer: WriterConfig::default(),
             hotkey_map: HashMap::new(),
         }
     }
@@ -1282,10 +1446,44 @@ impl Config {
     pub fn normalize(&mut self) {
         let default_cfg = Config::default();
 
+        // One-time move: the popup used to own Ctrl+Space. Hand that key to
+        // the in-place quick fix and move the popup to Ctrl+Alt+Space.
+        let has_quick = self.hotkeys.iter().any(|h| h.action == "writer_quick");
+        let alt_space_free = !self
+            .hotkeys
+            .iter()
+            .any(|h| h.keys.eq_ignore_ascii_case("Ctrl+Alt+Space"));
+        if !has_quick && alt_space_free {
+            for h in self.hotkeys.iter_mut() {
+                if h.action == "writer_fix" && h.keys.eq_ignore_ascii_case("Ctrl+Space") {
+                    h.keys = "Ctrl+Alt+Space".into();
+                }
+            }
+        }
+        // Second move (David, 2026-11-06): the popup lives on Alt+Space.
+        let plain_alt_free = !self
+            .hotkeys
+            .iter()
+            .any(|h| h.keys.eq_ignore_ascii_case("Alt+Space"));
+        if plain_alt_free {
+            for h in self.hotkeys.iter_mut() {
+                if h.action == "writer_fix" && h.keys.eq_ignore_ascii_case("Ctrl+Alt+Space") {
+                    h.keys = "Alt+Space".into();
+                }
+            }
+        }
+        if self.writer.system_prompt.trim() == OLD_WRITER_PROMPT {
+            self.writer.system_prompt = default_writer_prompt();
+        }
+
         // Keep existing user bindings, but backfill missing required actions.
         for required in default_cfg.hotkeys {
             let exists = self.hotkeys.iter().any(|h| h.action == required.action);
-            if !exists {
+            let key_taken = self
+                .hotkeys
+                .iter()
+                .any(|h| h.keys.eq_ignore_ascii_case(&required.keys));
+            if !exists && !key_taken {
                 self.hotkeys.push(required);
             }
         }
@@ -1332,7 +1530,11 @@ impl Config {
                 let is_legacy_local = legacy_file
                     .map(|file| normalized_url.ends_with(&format!("/{file}")))
                     .unwrap_or(false);
-                if existing.url == "about:blank" || is_legacy_local {
+                // The corpus panel once pointed at a Streamlit app on 8501
+                // that nothing starts; it now uses tpsearch's YouTube mode.
+                let is_dead_corpus =
+                    existing.name == "corpus" && existing.url.contains("127.0.0.1:8501");
+                if existing.url == "about:blank" || is_legacy_local || is_dead_corpus {
                     existing.url = required.url;
                 }
             } else {

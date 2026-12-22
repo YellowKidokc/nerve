@@ -30,6 +30,53 @@ fn render_template(template: &str, user_input: &str) -> String {
         .replace("{{clipboard}}", &clipboard)
 }
 
+/// Environment variable that may hold this provider's key.
+pub fn env_key_name(p: &AiProvider) -> Option<&'static str> {
+    let name = p.name.to_ascii_lowercase();
+    if name.contains("deepseek") || p.endpoint.contains("deepseek.com") {
+        Some("DEEPSEEK_API_KEY")
+    } else if name.contains("openai") || p.endpoint.contains("api.openai.com") {
+        Some("OPENAI_API_KEY")
+    } else if p.provider_type.eq_ignore_ascii_case("claude") || name.contains("claude") {
+        Some("ANTHROPIC_API_KEY")
+    } else {
+        None
+    }
+}
+
+/// Cloud providers refuse requests without a key; local Ollama / LM Studio
+/// do not need one.
+pub fn needs_key(p: &AiProvider) -> bool {
+    !matches!(
+        p.provider_type.to_ascii_lowercase().as_str(),
+        "ollama" | "local"
+    )
+}
+
+/// The provider with its key taken from the environment when the config
+/// leaves it blank. The key itself is never logged.
+pub fn with_resolved_key(p: &AiProvider) -> AiProvider {
+    let mut p = p.clone();
+    if p.api_key.trim().is_empty() {
+        if let Some(v) = env_key_name(&p).and_then(|var| std::env::var(var).ok()) {
+            p.api_key = v.trim().to_string();
+        }
+    }
+    p
+}
+
+/// Plain-language setup message for a provider without a usable key.
+pub fn missing_key_message(p: &AiProvider) -> String {
+    match env_key_name(p) {
+        Some(var) => format!(
+            "{} has no API key. Add it as the Windows user environment variable {} \
+             (or in Nerve's AI settings), then restart Nerve.",
+            p.name, var
+        ),
+        None => format!("{} has no API key. Add one in Nerve's AI settings.", p.name),
+    }
+}
+
 /// Send a message to an AI provider and get a response
 pub async fn chat(
     provider: &AiProvider,
@@ -37,6 +84,11 @@ pub async fn chat(
     messages: &[ChatMessage],
     user_input: &str,
 ) -> Result<String> {
+    let resolved = with_resolved_key(provider);
+    let provider = &resolved;
+    if needs_key(provider) && provider.api_key.is_empty() {
+        bail!("{}", missing_key_message(provider));
+    }
     let system_prompt = workflow
         .map(|w| w.system_prompt.as_str())
         .unwrap_or("You are a helpful assistant.");
@@ -57,8 +109,15 @@ pub async fn chat(
 
     match provider.provider_type.as_str() {
         "claude" => {
-            chat_claude(provider, system_prompt, messages, &final_input, max_tokens, temperature)
-                .await
+            chat_claude(
+                provider,
+                system_prompt,
+                messages,
+                &final_input,
+                max_tokens,
+                temperature,
+            )
+            .await
         }
         // Ollama and LM Studio both expose an OpenAI-compatible route, so they
         // reuse this path rather than each getting a bespoke client. They differ
@@ -128,7 +187,11 @@ async fn chat_claude(
         "messages": api_messages,
     });
 
-    info!("Claude API call: model={}, messages={}", model, api_messages.len());
+    info!(
+        "Claude API call: model={}, messages={}",
+        model,
+        api_messages.len()
+    );
 
     let client = reqwest::Client::new();
     let resp = client
@@ -145,7 +208,18 @@ async fn chat_claude(
 
     if !status.is_success() {
         error!("Claude API error {}: {}", status, text);
-        bail!("Claude API error {}: {}", status, &text[..text.len().min(500)]);
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            bail!(
+                "{} rejected the API key ({}). Check the key, or pick another provider.",
+                provider.name,
+                status
+            );
+        }
+        bail!(
+            "Claude API error {}: {}",
+            status,
+            &text[..text.len().min(500)]
+        );
     }
 
     let json: serde_json::Value = serde_json::from_str(&text)?;
@@ -267,6 +341,13 @@ async fn chat_openai_compat(
 
     if !status.is_success() {
         error!("OpenAI-compat API error {}: {}", status, text);
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            bail!(
+                "{} rejected the API key ({}). Check the key, or pick another provider.",
+                provider.name,
+                status
+            );
+        }
         bail!("API error {}: {}", status, &text[..text.len().min(500)]);
     }
 
